@@ -32,6 +32,7 @@ axiosClient.interceptors.response.use(
     if (response) {
       const { status, data } = response;
       const errorMsg = data?.error?.message || data?.message || 'Đã có lỗi xảy ra';
+      const isBlobRequest = response.config?.responseType === 'blob';
       const requestUrl = response.config?.url?.split('?')[0] || '';
       const isLoginRequest = requestUrl.endsWith('/auth/login');
 
@@ -51,16 +52,18 @@ axiosClient.interceptors.response.use(
           }
         }
       } else if (status === 403) {
-        message.error(errorMsg || 'Bạn không có quyền thực hiện thao tác này!');
+        if (!isBlobRequest) message.error(errorMsg || 'Bạn không có quyền thực hiện thao tác này!');
       } else if (status === 400) {
-        message.error(errorMsg || 'Yêu cầu không hợp lệ.');
+        if (!isBlobRequest) message.error(errorMsg || 'Yêu cầu không hợp lệ.');
       } else if (status === 500) {
-        message.error(errorMsg || 'Lỗi máy chủ nội bộ. Vui lòng thử lại sau.');
+        if (!isBlobRequest) message.error(errorMsg || 'Lỗi máy chủ nội bộ. Vui lòng thử lại sau.');
       } else {
-        message.error(errorMsg);
+        if (!isBlobRequest) message.error(errorMsg);
       }
     } else {
-      message.error('Không thể kết nối đến máy chủ. Vui lòng kiểm tra mạng hoặc trạng thái backend.');
+      if (error.config?.responseType !== 'blob') {
+        message.error('Không thể kết nối đến máy chủ. Vui lòng kiểm tra mạng hoặc trạng thái backend.');
+      }
     }
     return Promise.reject(error);
   }

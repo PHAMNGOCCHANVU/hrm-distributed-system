@@ -1,4 +1,7 @@
 from typing import Optional, List, Dict, Any
+import csv
+from io import BytesIO, StringIO
+import unicodedata
 from fastapi import HTTPException, status
 
 from app.core.db_router import get_write_pool, SITE_HN
@@ -7,6 +10,119 @@ from app.schemas.payroll import PayrollUpdateRequest, PayrollItem, PayrollUpdate
 import app.repositories.payroll_repo as payroll_repo
 import app.repositories.employee_repo as employee_repo
 import app.repositories.health_repo as health_repo
+
+
+PAYROLL_EXPORT_COLUMNS = [
+    ("Mã nhân viên", "ma_nv"),
+    ("Họ tên", "ho_ten"),
+    ("Số điện thoại", "so_dien_thoai"),
+    ("Email", "email"),
+    ("Mã số thuế", "ma_so_thue"),
+    ("Phòng ban", "ten_phong_ban"),
+    ("Chi nhánh", "chi_nhanh"),
+    ("Tháng", "thang"),
+    ("Năm", "nam"),
+    ("Lương cơ bản", "luong_co_ban"),
+    ("Phụ cấp", "phu_cap"),
+    ("Thưởng", "thuong"),
+    ("Khấu trừ", "khau_tru"),
+    ("Lương thực lĩnh", "luong_thuc_linh"),
+]
+PAYROLL_PII_MASK = "*** Bảo mật ***"
+
+
+def get_payroll_export_rows(
+    current_user: CurrentUser,
+    month: Optional[int] = None,
+    year: Optional[int] = None,
+    branch: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Build export rows from the authorized, already-filtered payroll result."""
+    items = get_payroll_list(current_user, month=month, year=year, branch=branch)
+    rows: List[Dict[str, Any]] = []
+    for item in items:
+        values = item.model_dump()
+        # Keep employee identifiers visible per the payroll table policy, but
+        # never reveal a tax ID for a row whose personal details are masked.
+        if item.is_pii_masked:
+            values["ma_so_thue"] = PAYROLL_PII_MASK
+        rows.append({field: values.get(field) for _, field in PAYROLL_EXPORT_COLUMNS})
+    return rows
+
+
+def _is_formula_like_text(value: str) -> bool:
+    """Check the first non-whitespace/control character for formula markers.
+
+    Unicode separators, format characters (including BOM), and control
+    characters are skipped because spreadsheet applications may ignore them
+    while interpreting a cell. The original value itself is never normalized.
+    """
+    for character in value:
+        category = unicodedata.category(character)
+        if character.isspace() or category in {"Cc", "Cf", "Zl", "Zp", "Zs"}:
+            continue
+        return character in ("=", "+", "-", "@")
+    return False
+
+
+def _safe_spreadsheet_value(value: Any) -> Any:
+    """Escape formula-like text without converting numeric values to strings."""
+    if not isinstance(value, str):
+        return value
+    if _is_formula_like_text(value):
+        return "'" + value
+    return value
+
+
+def _safe_xlsx_value(value: Any) -> Any:
+    """Apply formula escaping and replace XML-illegal C0 controls for XLSX."""
+    value = _safe_spreadsheet_value(value)
+    if not isinstance(value, str):
+        return value
+
+    # XLSX stores text in XML, which cannot represent these control characters.
+    # Render them visibly so the workbook remains valid without silently losing
+    # the underlying character value.
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    return ILLEGAL_CHARACTERS_RE.sub(lambda match: f"\\x{ord(match.group(0)):02x}", value)
+
+
+def build_payroll_csv(rows: List[Dict[str, Any]]) -> bytes:
+    """Serialize rows as UTF-8 with BOM for common spreadsheet applications."""
+    output = StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\r\n")
+    writer.writerow([label for label, _ in PAYROLL_EXPORT_COLUMNS])
+    for row in rows:
+        writer.writerow([_safe_spreadsheet_value(row.get(field)) for _, field in PAYROLL_EXPORT_COLUMNS])
+    return ("\ufeff" + output.getvalue()).encode("utf-8")
+
+
+def build_payroll_xlsx(rows: List[Dict[str, Any]]) -> bytes:
+    """Serialize payroll rows as a typed Excel workbook."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Payroll"
+    headers = [label for label, _ in PAYROLL_EXPORT_COLUMNS]
+    sheet.append(headers)
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+
+    for row in rows:
+        sheet.append([_safe_xlsx_value(row.get(field)) for _, field in PAYROLL_EXPORT_COLUMNS])
+
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    for column_cells in sheet.columns:
+        column_letter = column_cells[0].column_letter
+        max_length = max((len(str(cell.value or "")) for cell in column_cells), default=0)
+        sheet.column_dimensions[column_letter].width = min(max(max_length + 2, 12), 32)
+
+    output = BytesIO()
+    workbook.save(output)
+    return output.getvalue()
 
 
 def get_payroll_list(
