@@ -31,6 +31,10 @@ export const LoginPage = () => {
         navigate('/profile', { replace: true });
       }
     } catch (err) {
+      if (err.response?.status === 401 && err.response?.data?.error?.code === 'INVALID_CREDENTIALS') {
+        message.error('BẠN ĐÃ NHẬP SAI MẬT KHẨU HOẶC TÊN ĐĂNG NHẬP');
+        return;
+      }
       console.error('Login error:', err);
     } finally {
       setLoading(false);

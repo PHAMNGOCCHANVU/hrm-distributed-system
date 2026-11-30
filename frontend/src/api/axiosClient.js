@@ -32,13 +32,23 @@ axiosClient.interceptors.response.use(
     if (response) {
       const { status, data } = response;
       const errorMsg = data?.error?.message || data?.message || 'Đã có lỗi xảy ra';
+      const requestUrl = response.config?.url?.split('?')[0] || '';
+      const isLoginRequest = requestUrl.endsWith('/auth/login');
 
       if (status === 401) {
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('user_info');
-        message.error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
-        if (!window.location.pathname.includes('/login')) {
-          window.location.href = '/login';
+        if (isLoginRequest) {
+          // Invalid credentials are handled by LoginPage. A login request must
+          // never invalidate an existing session or be treated as expired JWT.
+          if (data?.error?.code !== 'INVALID_CREDENTIALS') {
+            message.error(errorMsg);
+          }
+        } else {
+          localStorage.removeItem('access_token');
+          localStorage.removeItem('user_info');
+          message.error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+          if (!window.location.pathname.includes('/login')) {
+            window.location.href = '/login';
+          }
         }
       } else if (status === 403) {
         message.error(errorMsg || 'Bạn không có quyền thực hiện thao tác này!');
