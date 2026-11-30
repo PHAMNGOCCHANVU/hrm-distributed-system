@@ -13,6 +13,7 @@ import EmployeeList from '../pages/hr/EmployeeList';
 import PayrollManager from '../pages/finance/PayrollManager';
 import MyProfile from '../pages/employee/MyProfile';
 import SystemHealth from '../pages/monitor/SystemHealth';
+import AuditLogPage from '../pages/monitor/AuditLogPage';
 import ProjectsPage from '../pages/projects/ProjectsPage';
 
 // Enterprise Restructure Pages (4-concept & Persona architecture)
@@ -193,7 +194,7 @@ export const AppRoutes = () => {
             allowedDepartments={['vận hành', 'nhân sự', 'OPS', 'HR']}
           >
             <MainLayout>
-              <SystemHealth />
+              <AuditLogPage />
             </MainLayout>
           </ProtectedRoute>
         }
