@@ -14,7 +14,7 @@ import {
   message,
   Space,
 } from 'antd';
-import { DollarOutlined, EditOutlined, ReloadOutlined } from '@ant-design/icons';
+import { DollarOutlined, EditOutlined, ReloadOutlined, FileExcelOutlined, FileTextOutlined } from '@ant-design/icons';
 import { useAuth } from '../../context/AuthContext';
 import payrollApi from '../../api/payrollApi';
 
@@ -28,6 +28,7 @@ export const PayrollManager = () => {
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [exporting, setExporting] = useState('');
 
   // Filters: allow selecting 'all' or specific month/year
   // Not locking to March 2026; support selecting any month or all
@@ -37,6 +38,14 @@ export const PayrollManager = () => {
 
   const [form] = Form.useForm();
 
+  const getActiveFilters = () => {
+    const params = {};
+    if (month !== null) params.month = month;
+    if (year !== null) params.year = year;
+    if (branchFilter) params.branch = branchFilter;
+    return params;
+  };
+
   const isGeneralDirector = user?.role_id === 4 || user?.position === 'CEO' || user?.position === 'TGD';
   const isBranchDirector = user?.role_id === 3 || user?.position === 'GD_CN' || user?.position === 'GD';
   const isGlobalScope = user?.scope === 'GLOBAL' || user?.data_scope === 'GLOBAL' || isGeneralDirector;
@@ -45,12 +54,7 @@ export const PayrollManager = () => {
   const fetchPayroll = async () => {
     setLoading(true);
     try {
-      const params = {};
-      if (month !== null) params.month = month;
-      if (year !== null) params.year = year;
-      if (branchFilter) params.branch = branchFilter;
-
-      const res = await payrollApi.getPayroll(params);
+      const res = await payrollApi.getPayroll(getActiveFilters());
       if (res && res.data) {
         setPayrollList(Array.isArray(res.data) ? res.data : res.data.items || []);
       }
@@ -58,6 +62,51 @@ export const PayrollManager = () => {
       console.error('Fetch payroll error:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleExport = async (format) => {
+    setExporting(format);
+    try {
+      const params = getActiveFilters();
+      const fileBlob = format === 'xlsx'
+        ? await payrollApi.exportPayrollXlsx(params)
+        : await payrollApi.exportPayrollCsv(params);
+      if (!(fileBlob instanceof Blob) || fileBlob.size === 0) {
+        throw new Error('Tệp xuất không hợp lệ hoặc không có nội dung.');
+      }
+
+      const period = month && year ? `${year}-${String(month).padStart(2, '0')}`
+        : month ? `month-${String(month).padStart(2, '0')}`
+          : year ? `year-${year}` : 'all-periods';
+      const filename = `payroll_${period}.${format}`;
+      const url = URL.createObjectURL(fileBlob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      message.success(`${format.toUpperCase()} bảng lương đã được tải xuống.`);
+    } catch (err) {
+      console.error(`Export payroll ${format} error:`, err);
+      if (err.response?.status !== 401) {
+        let errorMessage = err.response?.status === 403
+          ? 'Bạn không có quyền xuất dữ liệu bảng lương này.'
+          : 'Không thể xuất bảng lương. Vui lòng kiểm tra kết nối và thử lại.';
+        if (err.response?.data instanceof Blob) {
+          try {
+            const payload = JSON.parse(await err.response.data.text());
+            errorMessage = payload?.error?.message || payload?.detail?.message || payload?.message || errorMessage;
+          } catch {
+            // Use the status-specific message when the server response is not JSON.
+          }
+        }
+        message.error(errorMessage);
+      }
+    } finally {
+      setExporting('');
     }
   };
 
@@ -281,7 +330,26 @@ export const PayrollManager = () => {
             <Button icon={<ReloadOutlined />} onClick={fetchPayroll}>
               Làm mới
             </Button>
+            <Button
+              icon={<FileExcelOutlined />}
+              loading={exporting === 'xlsx'}
+              disabled={!!exporting}
+              onClick={() => handleExport('xlsx')}
+            >
+              Xuất Excel
+            </Button>
+            <Button
+              icon={<FileTextOutlined />}
+              loading={exporting === 'csv'}
+              disabled={!!exporting}
+              onClick={() => handleExport('csv')}
+            >
+              Xuất CSV
+            </Button>
           </div>
+          <Text className="w-full text-right text-xs text-slate-400">
+            Khi mở CSV bằng Excel, hãy chọn các cột định danh như số điện thoại và mã số thuế, rồi đặt kiểu dữ liệu là Văn bản (Text) khi nhập để giữ số 0 ở đầu.
+          </Text>
         </div>
       </Card>
 
