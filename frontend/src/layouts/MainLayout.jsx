@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Layout, Menu, Button, Avatar, Dropdown, Typography, Space, Tag } from 'antd';
+import { Layout, Menu, Button, Avatar, Dropdown, Typography, Space, Tag, Tooltip } from 'antd';
 import {
   DashboardOutlined,
   TeamOutlined,
@@ -363,7 +363,7 @@ export const MainLayout = ({ children }) => {
 
       <Layout>
         <Header className="bg-white border-b border-slate-200 px-6 flex items-center justify-between h-16 shadow-xs">
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 flex-1 items-center gap-4">
             <Button
               type="text"
               icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
@@ -376,26 +376,30 @@ export const MainLayout = ({ children }) => {
                 {orgType === 'TAP_DOAN' ? 'TẬP ĐOÀN (HỘI SỞ)' : `CHI NHÁNH ${branch}`}
               </Tag>
               <span className="text-xs font-medium text-slate-500 ml-2">Phòng:</span>
-              <span className="text-xs font-semibold text-slate-700">{deptName || 'Hội sở'}</span>
+              <span className="min-w-0 truncate text-xs font-semibold text-slate-700">{deptName || 'Hội sở'}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 items-center gap-4">
             <Dropdown menu={{ items: userMenuItems }} placement="bottomRight" arrow>
-              <div className="flex items-center gap-3 cursor-pointer p-1.5 rounded-lg hover:bg-slate-50 transition">
+              <div className="flex min-w-0 max-w-[min(24rem,40vw)] items-center gap-3 cursor-pointer p-1.5 rounded-lg hover:bg-slate-50 transition">
                 <Avatar
-                  className="bg-blue-600 text-white font-bold"
+                  className="flex-shrink-0 bg-blue-600 text-white font-bold"
                   size="default"
                 >
                   {user?.full_name ? user.full_name.charAt(0).toUpperCase() : 'U'}
                 </Avatar>
-                <div className="hidden md:flex flex-col text-left">
-                  <span className="text-xs font-semibold text-slate-800 leading-tight">
-                    {user?.full_name || 'Người dùng'}
-                  </span>
-                  <span className="text-[11px] text-slate-400">
-                    {user?.role_name || user?.position || 'Nhân viên'}
-                  </span>
+                <div className="hidden min-w-0 flex-1 flex-col text-left md:flex">
+                  <Tooltip title={user?.full_name || 'Người dùng'}>
+                    <span className="block truncate text-xs font-semibold text-slate-800 leading-tight">
+                      {user?.full_name || 'Người dùng'}
+                    </span>
+                  </Tooltip>
+                  <Tooltip title={user?.role_name || user?.position || 'Nhân viên'}>
+                    <span className="block truncate text-[11px] text-slate-400">
+                      {user?.role_name || user?.position || 'Nhân viên'}
+                    </span>
+                  </Tooltip>
                 </div>
               </div>
             </Dropdown>

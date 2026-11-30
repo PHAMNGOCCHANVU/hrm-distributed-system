@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Card,
   Row,
@@ -11,6 +11,7 @@ import {
   Spin,
   Button,
   Divider,
+  Select,
 } from 'antd';
 import {
   UserOutlined,
@@ -30,6 +31,11 @@ export const MyProfile = () => {
   const [loading, setLoading] = useState(true);
   const [profileData, setProfileData] = useState(null);
   const [salarySlip, setSalarySlip] = useState(null);
+  const [salarySlipLoading, setSalarySlipLoading] = useState(true);
+  const [salarySlipError, setSalarySlipError] = useState(null);
+  const [selectedMonth, setSelectedMonth] = useState(null);
+  const [selectedYear, setSelectedYear] = useState(null);
+  const salarySlipRequestId = useRef(0);
   const [colleagues, setColleagues] = useState([]);
 
   useEffect(() => {
@@ -37,17 +43,13 @@ export const MyProfile = () => {
       setLoading(true);
       try {
         const maNv = user?.ma_nv;
-        const [empRes, slipRes, colRes] = await Promise.allSettled([
+        const [empRes, colRes] = await Promise.allSettled([
           maNv ? employeeApi.getById(maNv) : Promise.reject('No ma_nv'),
-          payrollApi.getMySlip({ month: 3, year: 2026 }),
           employeeApi.getColleagues(),
         ]);
 
         if (empRes.status === 'fulfilled' && empRes.value?.data) {
           setProfileData(empRes.value.data);
-        }
-        if (slipRes.status === 'fulfilled' && slipRes.value?.data) {
-          setSalarySlip(slipRes.value.data);
         }
         if (colRes.status === 'fulfilled' && colRes.value?.data) {
           setColleagues(colRes.value.data.items || colRes.value.data || []);
@@ -61,6 +63,63 @@ export const MyProfile = () => {
 
     fetchData();
   }, [user]);
+
+  const loadSalarySlip = useCallback(async (params) => {
+    const requestId = ++salarySlipRequestId.current;
+    setSalarySlip(null);
+    setSalarySlipError(null);
+    setSalarySlipLoading(true);
+
+    if (!user?.ma_nv) {
+      setSalarySlipLoading(false);
+      return;
+    }
+
+    try {
+      const res = await payrollApi.getMySlip(params);
+      if (requestId !== salarySlipRequestId.current) return;
+      if (res?.data) {
+        setSalarySlip(res.data);
+        setSelectedMonth(res.data.thang);
+        setSelectedYear(res.data.nam);
+      } else {
+        setSalarySlipError('Không có dữ liệu phiếu lương cho kỳ này.');
+      }
+    } catch (err) {
+      if (requestId !== salarySlipRequestId.current) return;
+      if (err.response?.status === 404) {
+        setSalarySlipError('Không có dữ liệu phiếu lương cho kỳ này.');
+      } else {
+        setSalarySlipError('Không thể tải phiếu lương. Vui lòng thử lại.');
+      }
+    } finally {
+      if (requestId === salarySlipRequestId.current) {
+        setSalarySlipLoading(false);
+      }
+    }
+  }, [user?.ma_nv]);
+
+  useEffect(() => {
+    loadSalarySlip();
+    return () => {
+      salarySlipRequestId.current += 1;
+    };
+  }, [loadSalarySlip]);
+
+  const handleSalaryPeriodChange = (month, year) => {
+    setSelectedMonth(month);
+    setSelectedYear(year);
+    setSalarySlipError(null);
+
+    if (month && year) {
+      loadSalarySlip({ month, year });
+      return;
+    }
+
+    salarySlipRequestId.current += 1;
+    setSalarySlip(null);
+    setSalarySlipLoading(false);
+  };
 
   if (loading) {
     return (
@@ -197,14 +256,63 @@ export const MyProfile = () => {
           <Card
             bordered={false}
             title={
-              <div className="flex items-center gap-2 text-slate-800">
-                <DollarCircleOutlined className="text-emerald-600" />
-                <span className="font-semibold">Phiếu Lương Kỳ Gần Nhất (03/2026)</span>
+              <div className="flex flex-wrap items-center justify-between gap-3 text-slate-800">
+                <div className="flex items-center gap-2">
+                  <DollarCircleOutlined className="text-emerald-600" />
+                  <span className="font-semibold">
+                    {selectedMonth && selectedYear
+                      ? `Phiếu Lương Kỳ ${String(selectedMonth).padStart(2, '0')}/${selectedYear}`
+                      : selectedMonth
+                        ? `Chọn năm cho tháng ${selectedMonth}`
+                        : selectedYear
+                          ? `Chọn tháng năm ${selectedYear}`
+                          : 'Phiếu Lương Gần Nhất'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Select
+                    aria-label="Chọn tháng lương"
+                    value={selectedMonth}
+                    placeholder="Chọn tháng"
+                    disabled={salarySlipLoading}
+                    onChange={(month) => handleSalaryPeriodChange(month, selectedYear)}
+                    style={{ width: 120 }}
+                    options={Array.from({ length: 12 }, (_, index) => ({
+                      value: index + 1,
+                      label: `Tháng ${index + 1}`,
+                    }))}
+                  />
+                  <Select
+                    aria-label="Chọn năm lương"
+                    value={selectedYear}
+                    placeholder="Chọn năm"
+                    disabled={salarySlipLoading}
+                    onChange={(year) => handleSalaryPeriodChange(selectedMonth, year)}
+                    style={{ width: 100 }}
+                    options={Array.from(
+                      { length: Math.max(1, Math.max(new Date().getFullYear(), selectedYear || 2020) - 2019) },
+                      (_, index) => {
+                        const year = 2020 + index;
+                        return { value: year, label: year };
+                      }
+                    )}
+                  />
+                </div>
               </div>
             }
             className="shadow-xs border border-slate-200 rounded-xl bg-gradient-to-br from-white to-slate-50"
           >
-            {salarySlip ? (
+            {salarySlipLoading ? (
+              <div className="flex justify-center py-8">
+                <Spin tip="Đang tải phiếu lương..." />
+              </div>
+            ) : salarySlipError ? (
+              <div className="text-center py-8 text-slate-400">{salarySlipError}</div>
+            ) : !selectedMonth || !selectedYear ? (
+              <div className="text-center py-8 text-slate-400">
+                Vui lòng chọn đủ tháng và năm để xem phiếu lương.
+              </div>
+            ) : salarySlip ? (
               <div className="space-y-4">
                 <div className="bg-blue-50 border border-blue-100 p-4 rounded-xl text-center">
                   <div className="text-xs font-semibold text-blue-600 uppercase">Thực lĩnh nhận về</div>
