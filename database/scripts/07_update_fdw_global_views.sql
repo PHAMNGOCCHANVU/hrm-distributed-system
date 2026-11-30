@@ -7,13 +7,19 @@
 DROP SCHEMA IF EXISTS remote_dn CASCADE;
 CREATE SCHEMA remote_dn;
 IMPORT FOREIGN SCHEMA public 
-LIMIT TO (PhongBan, NhanVien, Luong, ChamCong, NhanVien_DuAn, HoSoMoRong, VaiTroHeThong, NhanVien_VaiTro, YeuCauQuanTri, DieuChuyenBoNhiem) 
+LIMIT TO (
+    PhongBan, NhanVien, Luong, ChamCong, NhanVien_DuAn, HoSoMoRong,
+    VaiTroHeThong, NhanVien_VaiTro, YeuCauQuanTri, DieuChuyenBoNhiem, LichSuHoatDong
+) 
 FROM SERVER srv_dn INTO remote_dn;
 
 DROP SCHEMA IF EXISTS remote_hcm CASCADE;
 CREATE SCHEMA remote_hcm;
 IMPORT FOREIGN SCHEMA public 
-LIMIT TO (PhongBan, NhanVien, Luong, ChamCong, NhanVien_DuAn, HoSoMoRong, VaiTroHeThong, NhanVien_VaiTro, YeuCauQuanTri, DieuChuyenBoNhiem) 
+LIMIT TO (
+    PhongBan, NhanVien, Luong, ChamCong, NhanVien_DuAn, HoSoMoRong,
+    VaiTroHeThong, NhanVien_VaiTro, YeuCauQuanTri, DieuChuyenBoNhiem, LichSuHoatDong
+) 
 FROM SERVER srv_hcm INTO remote_hcm;
 
 -- 2. CẬP NHẬT VIEW v_PhongBan HỢP NHẤT TOÀN TẬP ĐOÀN CÓ PHÂN CẤP
@@ -24,13 +30,19 @@ SELECT MaPB, TenPB, MaCN, LoaiDonVi, MaDonViCha, ThuTuSapXep FROM remote_dn.Phon
 UNION ALL
 SELECT MaPB, TenPB, MaCN, LoaiDonVi, MaDonViCha, ThuTuSapXep FROM remote_hcm.PhongBan;
 
--- 3. CẬP NHẬT VIEW v_NhanVien HỢP NHẤT TOÀN TẬP ĐOÀN
+-- 3. CẬP NHẬT VIEW v_NhanVien HỢP NHẤT TOÀN TẬP ĐOÀN (LOẠI BỎ DaChuyenChiNhanh)
 CREATE OR REPLACE VIEW v_NhanVien AS
-SELECT MaNV, HoTen, Phai, NgaySinh, SoDienThoai, Email, MaSoThue, MaPB, MaCV, MaVaiTro, MaCN, TrangThai FROM public.NhanVien
+SELECT MaNV, HoTen, Phai, NgaySinh, SoDienThoai, Email, MaSoThue, MaPB, MaCV, MaVaiTro, MaCN, TrangThai 
+FROM public.NhanVien
+WHERE COALESCE(TrangThai, 'DangLamViec') <> 'DaChuyenChiNhanh'
 UNION ALL
-SELECT MaNV, HoTen, Phai, NgaySinh, SoDienThoai, Email, MaSoThue, MaPB, MaCV, MaVaiTro, MaCN, TrangThai FROM remote_dn.NhanVien
+SELECT MaNV, HoTen, Phai, NgaySinh, SoDienThoai, Email, MaSoThue, MaPB, MaCV, MaVaiTro, MaCN, TrangThai 
+FROM remote_dn.NhanVien
+WHERE COALESCE(TrangThai, 'DangLamViec') <> 'DaChuyenChiNhanh'
 UNION ALL
-SELECT MaNV, HoTen, Phai, NgaySinh, SoDienThoai, Email, MaSoThue, MaPB, MaCV, MaVaiTro, MaCN, TrangThai FROM remote_hcm.NhanVien;
+SELECT MaNV, HoTen, Phai, NgaySinh, SoDienThoai, Email, MaSoThue, MaPB, MaCV, MaVaiTro, MaCN, TrangThai 
+FROM remote_hcm.NhanVien
+WHERE COALESCE(TrangThai, 'DangLamViec') <> 'DaChuyenChiNhanh';
 
 -- 4. VIEW v_Luong TOÀN TẬP ĐOÀN
 CREATE OR REPLACE VIEW v_Luong AS
@@ -48,7 +60,15 @@ SELECT MaNV, DuLieuJSON, NgayCapNhat FROM remote_dn.HoSoMoRong
 UNION ALL
 SELECT MaNV, DuLieuJSON, NgayCapNhat FROM remote_hcm.HoSoMoRong;
 
--- 6. VIEW v_HoSoNhanSu_ToanDien HỢP NHẤT ĐA MÔ HÌNH
+-- 6. VIEW v_LuongMoiNhat (LẤY KỲ LƯƠNG MỚI NHẤT MỖI NHÂN VIÊN)
+CREATE OR REPLACE VIEW v_LuongMoiNhat AS
+SELECT DISTINCT ON (MaNV)
+    MaLuong, MaNV, Thang, Nam, LuongCoBan, PhuCap, Thuong, KhauTru, LuongThucLinh
+FROM v_Luong
+ORDER BY MaNV, Nam DESC, Thang DESC;
+
+-- 7. VIEW v_HoSoNhanSu_ToanDien HỢP NHẤT ĐA MÔ HÌNH (SỬ DỤNG v_LuongMoiNhat)
+DROP VIEW IF EXISTS v_HoSoNhanSu_ToanDien CASCADE;
 CREATE OR REPLACE VIEW v_HoSoNhanSu_ToanDien AS
 SELECT 
     nv.MaNV, nv.HoTen, nv.Phai, nv.NgaySinh, nv.SoDienThoai, nv.Email, nv.MaSoThue,
@@ -64,5 +84,19 @@ FROM v_NhanVien nv
 JOIN v_PhongBan pb ON nv.MaPB = pb.MaPB
 JOIN ChucVu cv ON nv.MaCV = cv.MaCV
 JOIN VaiTro vt ON nv.MaVaiTro = vt.MaVaiTro
-LEFT JOIN v_Luong l ON nv.MaNV = l.MaNV AND l.Thang = 3 AND l.Nam = 2026
+LEFT JOIN v_LuongMoiNhat l ON nv.MaNV = l.MaNV
 LEFT JOIN v_HoSoMoRong hs ON nv.MaNV = hs.MaNV;
+
+-- 8. VIEW v_LichSuHoatDong HỢP NHẤT NHẬT KÝ KIỂM TOÁN CẢ 3 SITES
+CREATE OR REPLACE VIEW v_LichSuHoatDong AS
+SELECT ID, ThoiGian, MaNVThucHien, TenNVThucHien, ThaoTac, TacDongLenNV, ChiTiet,
+       COALESCE(MaCN, 'HN') AS ChiNhanh, DoiTuongLoai, GiaTriCu, GiaTriMoi
+FROM public.LichSuHoatDong
+UNION ALL
+SELECT ID, ThoiGian, MaNVThucHien, TenNVThucHien, ThaoTac, TacDongLenNV, ChiTiet,
+       COALESCE(MaCN, 'DN') AS ChiNhanh, DoiTuongLoai, GiaTriCu, GiaTriMoi
+FROM remote_dn.LichSuHoatDong
+UNION ALL
+SELECT ID, ThoiGian, MaNVThucHien, TenNVThucHien, ThaoTac, TacDongLenNV, ChiTiet,
+       COALESCE(MaCN, 'HCM') AS ChiNhanh, DoiTuongLoai, GiaTriCu, GiaTriMoi
+FROM remote_hcm.LichSuHoatDong;

@@ -19,11 +19,11 @@ def get_organization_tree() -> Dict[str, Any]:
             """)
             depts = cur.fetchall()
 
-            # 2. Lấy danh sách Trưởng phòng cho từng phòng ban
+            # 2. Lấy danh sách Trưởng phòng cho từng phòng ban (đang làm việc)
             cur.execute("""
                 SELECT MaPB, HoTen, MaNV
                 FROM v_NhanVien
-                WHERE MaCV = 'TP' OR MaVaiTro = 2;
+                WHERE (MaCV = 'TP' OR MaVaiTro = 2) AND COALESCE(TrangThai, 'DangLamViec') = 'DangLamViec';
             """)
             managers = {m["mapb"]: m["hoten"] for m in cur.fetchall()}
 
@@ -31,7 +31,7 @@ def get_organization_tree() -> Dict[str, Any]:
             cur.execute("""
                 SELECT MaNV, HoTen, ChucVuHienTai
                 FROM v_HoSoNhanSu_ToanDien
-                WHERE MaCV IN ('CEO', 'TGD') OR MaVaiTro = 4
+                WHERE (MaCV IN ('CEO', 'TGD') OR MaVaiTro = 4) AND COALESCE(TrangThai, 'DangLamViec') = 'DangLamViec'
                 LIMIT 1;
             """)
             ceo_row = cur.fetchone()
@@ -45,7 +45,7 @@ def get_organization_tree() -> Dict[str, Any]:
             cur.execute("""
                 SELECT ChiNhanh, MaNV, HoTen
                 FROM v_HoSoNhanSu_ToanDien
-                WHERE MaCV IN ('GD_CN', 'GD') OR MaVaiTro = 3;
+                WHERE (MaCV IN ('GD_CN', 'GD') OR MaVaiTro = 3) AND COALESCE(TrangThai, 'DangLamViec') = 'DangLamViec';
             """)
             directors = {d["chinhanh"]: {"full_name": d["hoten"], "ma_nv": d["manv"]} for d in cur.fetchall()}
 
@@ -97,22 +97,39 @@ def get_organization_tree() -> Dict[str, Any]:
     }
 
 
-def get_headcount_report_data(scope: str, branch: Optional[str] = None) -> Dict[str, Any]:
+def get_headcount_report_data(
+    scope: str,
+    branch: Optional[str] = None,
+    month: Optional[int] = None,
+    year: Optional[int] = None
+) -> Dict[str, Any]:
     """
     Thống kê số lượng nhân sự và tổng quỹ lương theo từng đơn vị tổ chức.
+    Hỗ trợ kỳ lương linh hoạt (month/year) hoặc tự động lấy kỳ mới nhất (v_LuongMoiNhat).
+    Chỉ tính nhân sự đang làm việc (TrangThai = 'DangLamViec').
     """
+    params: List[Any] = []
+    if month is not None and year is not None:
+        salary_join = "LEFT JOIN v_Luong l ON nv.MaNV = l.MaNV AND l.Thang = %s AND l.Nam = %s"
+        params.extend([month, year])
+    else:
+        salary_join = "LEFT JOIN v_LuongMoiNhat l ON nv.MaNV = l.MaNV"
+
+    query = f"""
+        SELECT 
+            nv.MaNV, 
+            nv.MaCN, 
+            COALESCE(pb.LoaiDonVi, 'CHI_NHANH') AS LoaiDonVi,
+            COALESCE(l.LuongThucLinh, l.LuongCoBan, 15000000) AS Luong
+        FROM v_NhanVien nv
+        JOIN v_PhongBan pb ON nv.MaPB = pb.MaPB
+        {salary_join}
+        WHERE COALESCE(nv.TrangThai, 'DangLamViec') = 'DangLamViec';
+    """
+
     with get_db_connection(SITE_HN) as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("""
-                SELECT 
-                    nv.MaNV, 
-                    nv.MaCN, 
-                    COALESCE(pb.LoaiDonVi, 'CHI_NHANH') AS LoaiDonVi,
-                    COALESCE(l.LuongThucLinh, l.LuongCoBan, 15000000) AS Luong
-                FROM v_NhanVien nv
-                JOIN v_PhongBan pb ON nv.MaPB = pb.MaPB
-                LEFT JOIN v_Luong l ON nv.MaNV = l.MaNV AND l.Thang = 3 AND l.Nam = 2026;
-            """)
+            cur.execute(query, tuple(params))
             rows = cur.fetchall()
 
     breakdown = {

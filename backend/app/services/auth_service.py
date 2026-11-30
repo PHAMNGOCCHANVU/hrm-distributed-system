@@ -10,12 +10,14 @@ from app.schemas.auth import LoginRequest, LoginResponse, LoginData, UserPayload
 def find_user_by_username(username: str) -> Optional[Dict[str, Any]]:
     """
     Tìm người dùng trên cả 3 sites CSDL phân tán (HN, DN, HCM).
-    Đảm bảo tính trong suốt đăng nhập xuyên chi nhánh.
+    Ưu tiên tìm bản ghi active (IsActive = TRUE và TrangThai <> 'DaChuyenChiNhanh').
+    Nếu chỉ tìm thấy bản ghi bị khóa hoặc đã chuyển chi nhánh / nghỉ việc, trả về bản ghi đó để xử lý thông báo.
     """
     user_query = """
         SELECT 
             nd.TenDangNhap, 
             nd.MatKhauHash, 
+            COALESCE(nd.IsActive, TRUE) as IsActive,
             nd.MaNV, 
             nv.HoTen, 
             nv.MaPB, 
@@ -25,7 +27,8 @@ def find_user_by_username(username: str) -> Optional[Dict[str, Any]]:
             vt.TenVaiTro, 
             nv.MaCN,
             nv.MaCV,
-            COALESCE(cv.CapBac, 4) as CapBac
+            COALESCE(cv.CapBac, 4) as CapBac,
+            COALESCE(nv.TrangThai, 'DangLamViec') as TrangThai
         FROM NguoiDungDangNhap nd
         JOIN NhanVien nv ON nd.MaNV = nv.MaNV
         JOIN VaiTro vt ON nv.MaVaiTro = vt.MaVaiTro
@@ -33,6 +36,8 @@ def find_user_by_username(username: str) -> Optional[Dict[str, Any]]:
         LEFT JOIN ChucVu cv ON nv.MaCV = cv.MaCV
         WHERE nd.TenDangNhap = %s
     """
+    fallback_user = None
+
     for site_key in [SITE_HN, SITE_DN, SITE_HCM]:
         try:
             with get_db_connection(site_key) as conn:
@@ -40,10 +45,16 @@ def find_user_by_username(username: str) -> Optional[Dict[str, Any]]:
                     cur.execute(user_query, (username,))
                     user = cur.fetchone()
                     if user:
-                        return dict(user)
+                        user_dict = dict(user)
+                        # Nếu user active và không phải đã chuyển chi nhánh/nghỉ việc, ưu tiên trả về ngay
+                        if user_dict.get("isactive", True) and user_dict.get("trangthai") not in ("DaChuyenChiNhanh", "DaNghiViec"):
+                            return user_dict
+                        if fallback_user is None:
+                            fallback_user = user_dict
         except Exception:
             continue
-    return None
+
+    return fallback_user
 
 
 def get_user_system_roles(ma_nv: str) -> List[str]:
@@ -66,6 +77,7 @@ def get_user_system_roles(ma_nv: str) -> List[str]:
 def authenticate_user(login_req: LoginRequest) -> LoginResponse:
     """
     Xác thực thông tin đăng nhập, xác định 4 Khái niệm (Position, System Roles, Scope, Business Authority).
+    Chặn người dùng bị vô hiệu hóa hoặc đã nghỉ việc (ACCOUNT_DISABLED - 403 Forbidden).
     """
     user_db = find_user_by_username(login_req.username)
     if not user_db:
@@ -74,6 +86,19 @@ def authenticate_user(login_req: LoginRequest) -> LoginResponse:
             detail={
                 "code": "INVALID_CREDENTIALS",
                 "message": "Tên đăng nhập hoặc mật khẩu không chính xác"
+            }
+        )
+
+    # Kiểm tra trạng thái kích hoạt tài khoản và trạng thái công tác
+    is_active = user_db.get("isactive", True)
+    trang_thai = user_db.get("trangthai", "DangLamViec")
+
+    if not is_active or trang_thai in ("DaNghiViec", "DaChuyenChiNhanh"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ACCOUNT_DISABLED",
+                "message": "Tài khoản đã bị vô hiệu hóa hoặc nhân sự đã ngừng làm việc"
             }
         )
 
@@ -88,8 +113,8 @@ def authenticate_user(login_req: LoginRequest) -> LoginResponse:
 
     role_id = user_db["mavaitro"]
     role_name = user_db["tenvaitro"]
-    dept_name = user_db["tenpb"]
-    dept_code = user_db["mapb"]
+    dept_name = user_db["tenpb"] or ""
+    dept_code = user_db["mapb"] or ""
     branch = user_db["macn"]
     position = user_db.get("macv") or "NV"
     cap_bac = user_db.get("capbac") or 4
@@ -97,6 +122,11 @@ def authenticate_user(login_req: LoginRequest) -> LoginResponse:
 
     # Lấy danh sách System Roles từ CSDL
     system_roles = get_user_system_roles(user_db["manv"])
+
+    # Chuẩn hóa để kiểm tra Case-Insensitive
+    dept_name_lower = dept_name.lower()
+    dept_code_upper = dept_code.upper()
+    username_lower = login_req.username.lower()
 
     # Tự động gán System Roles dựa trên chức vụ và phòng ban thực tế
     if position in ["CEO", "TGD"] or role_id == 4 or role_name == "Tổng giám đốc":
@@ -108,29 +138,31 @@ def authenticate_user(login_req: LoginRequest) -> LoginResponse:
     if position == "TP" or role_id == 2 or role_name == "Trưởng phòng":
         if "DEPT_MANAGER" not in system_roles:
             system_roles.append("DEPT_MANAGER")
-    if "Nhân Sự" in dept_name or "PB_HQ_HR" in dept_code or "PB_HN_HR" in dept_code:
+    if "nhân sự" in dept_name_lower or "_hr" in dept_name_lower or "_HR" in dept_code_upper or "_NS" in dept_code_upper or "hr" in dept_name_lower:
         if "HR_SPECIALIST" not in system_roles:
             system_roles.append("HR_SPECIALIST")
-    if "Tài Vụ" in dept_name or "Tài chính" in dept_name or "PB_HQ_FIN" in dept_code:
+    if "tài vụ" in dept_name_lower or "tài chính" in dept_name_lower or "_fin" in dept_name_lower or "_FIN" in dept_code_upper or "_TV" in dept_code_upper or "finance" in dept_name_lower:
         if "FINANCE_SPECIALIST" not in system_roles:
             system_roles.append("FINANCE_SPECIALIST")
-    if "Vận hành" in dept_name or "OPS" in dept_code or "ops" in login_req.username.lower():
+    if "vận hành" in dept_name_lower or "_ops" in dept_name_lower or "_OPS" in dept_code_upper or "ops" in username_lower or "operator" in username_lower:
         if "SYSTEM_OPERATOR" not in system_roles:
             system_roles.append("SYSTEM_OPERATOR")
     if "EMPLOYEE" not in system_roles:
         system_roles.append("EMPLOYEE")
 
     # Xác định Scope truy cập:
-    # - CEO hoặc HR/Finance cấp Tập đoàn: GLOBAL
-    # - System Operator cấp Tập đoàn: GLOBAL
-    # - Giám đốc chi nhánh hoặc nhân sự chi nhánh: BRANCH
-    if "GROUP_EXECUTIVE" in system_roles or role_id == 4:
+    # - GROUP_EXECUTIVE hoặc role_id == 4: GLOBAL
+    # - HR_SPECIALIST cấp Tập đoàn: GLOBAL
+    # - FINANCE_SPECIALIST cấp Tập đoàn (bao gồm PB_HN_TV): GLOBAL
+    # - SYSTEM_OPERATOR cấp Tập đoàn: GLOBAL
+    # - Khối Chi nhánh: BRANCH
+    if "GROUP_EXECUTIVE" in system_roles or role_id == 4 or position in ["CEO", "TGD"]:
         user_scope = "GLOBAL"
-    elif "HR_SPECIALIST" in system_roles and org_type == "TAP_DOAN":
+    elif "HR_SPECIALIST" in system_roles and (org_type == "TAP_DOAN" or dept_code in ["PB_HN_NS", "PB_HQ_HR"]):
         user_scope = "GLOBAL"
-    elif "FINANCE_SPECIALIST" in system_roles:
+    elif "FINANCE_SPECIALIST" in system_roles and (org_type == "TAP_DOAN" or dept_code in ["PB_HN_TV", "PB_HQ_FIN"]):
         user_scope = "GLOBAL"
-    elif "SYSTEM_OPERATOR" in system_roles and org_type == "TAP_DOAN":
+    elif "SYSTEM_OPERATOR" in system_roles and (org_type == "TAP_DOAN" or dept_code in ["PB_HQ_OPS"]):
         user_scope = "GLOBAL"
     else:
         user_scope = "BRANCH"

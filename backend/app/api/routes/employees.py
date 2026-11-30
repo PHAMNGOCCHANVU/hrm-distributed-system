@@ -37,6 +37,7 @@ def get_employees(
     department_id: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     kpi_grade: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(get_current_user)
 ):
     """
@@ -49,7 +50,8 @@ def get_employees(
         branch=branch,
         department_id=department_id,
         search=search,
-        kpi_grade=kpi_grade
+        kpi_grade=kpi_grade,
+        status_filter=status
     )
     return ApiResponse(
         success=True,
@@ -163,4 +165,20 @@ def update_employee(
         success=True,
         data=result,
         message="Cập nhật hồ sơ nhân sự thành công"
+    )
+
+
+@router.delete("/{ma_nv}", response_model=ApiResponse[Dict[str, Any]])
+def delete_employee(
+    ma_nv: str,
+    current_user: CurrentUser = Depends(get_current_user)
+):
+    """
+    Cho nghỉ việc và vô hiệu hóa tài khoản nhân sự (Soft-Offboarding).
+    """
+    result = employee_service.soft_offboard_employee(ma_nv, current_user)
+    return ApiResponse(
+        success=True,
+        data=result,
+        message=f"Đã chuyển trạng thái nghỉ việc và khóa tài khoản nhân viên {ma_nv}"
     )

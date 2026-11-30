@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Card, Row, Col, Typography, Button, Spin, Tag, Table, Alert } from 'antd';
+import { Card, Row, Col, Typography, Button, Spin, Tag, Table, Alert, Select, Space, Input } from 'antd';
 import {
   ClusterOutlined,
   ReloadOutlined,
@@ -7,23 +7,39 @@ import {
   CloseCircleOutlined,
   DatabaseOutlined,
   CloudServerOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 import systemApi from '../../api/systemApi';
 import SiteStatusBadge from '../../components/SiteStatusBadge';
+import { useAuth } from '../../context/AuthContext';
 
 const { Title, Text } = Typography;
+const { Option } = Select;
 
 export const SystemHealth = () => {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(false);
   const [healthData, setHealthData] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
 
+  // Audit log filters
+  const [auditBranchFilter, setAuditBranchFilter] = useState('');
+  const [auditKeyword, setAuditKeyword] = useState('');
+
+  const roleId = user?.role_id;
+  const position = user?.position || user?.ma_cv || '';
+  const isGlobalScope = user?.scope === 'GLOBAL' || user?.data_scope === 'GLOBAL' || roleId === 4 || position === 'CEO';
+
   const fetchHealth = async () => {
     setLoading(true);
     try {
+      const logParams = { page: 1, page_size: 20 };
+      if (auditBranchFilter) logParams.branch = auditBranchFilter;
+      if (auditKeyword) logParams.keyword = auditKeyword;
+
       const [hRes, aRes] = await Promise.allSettled([
         systemApi.getHealth(),
-        systemApi.getAuditLogs({ page: 1, page_size: 10 }),
+        systemApi.getAuditLogs(logParams),
       ]);
 
       if (hRes.status === 'fulfilled' && hRes.value?.data) {
@@ -44,7 +60,7 @@ export const SystemHealth = () => {
     // Poll every 15s
     const timer = setInterval(fetchHealth, 15000);
     return () => clearInterval(timer);
-  }, []);
+  }, [auditBranchFilter]);
 
   const defaultNodes = [
     {
@@ -87,6 +103,8 @@ export const SystemHealth = () => {
 
   const nodes = healthData?.nodes || defaultNodes;
 
+  const branchColors = { HN: 'blue', DN: 'green', HCM: 'purple' };
+
   const auditColumns = [
     {
       title: 'Thời gian',
@@ -94,6 +112,17 @@ export const SystemHealth = () => {
       key: 'thoi_gian',
       width: 170,
       render: (val) => <span className="font-mono text-xs">{val || 'Vừa xong'}</span>,
+    },
+    {
+      title: 'Chi nhánh',
+      dataIndex: 'chi_nhanh',
+      key: 'chi_nhanh',
+      width: 100,
+      align: 'center',
+      render: (val) => {
+        const branchCode = val || 'HN';
+        return <Tag color={branchColors[branchCode] || 'default'} className="font-bold">{branchCode}</Tag>;
+      },
     },
     {
       title: 'Người thực hiện',
@@ -209,17 +238,46 @@ export const SystemHealth = () => {
         className="rounded-xl border-blue-200 bg-blue-50/50"
       />
 
-      {/* Audit Logs Trail */}
+      {/* Audit Logs Trail with Shard Branch Filter */}
       <Card
         bordered={false}
-        title={<span className="font-semibold text-slate-800">Nhật ký Hoạt động & Kiểm toán (Audit Trail)</span>}
+        title={<span className="font-semibold text-slate-800">Nhật ký Hoạt động & Kiểm toán Hợp nhất 3 Shards</span>}
+        extra={
+          <Space>
+            <Input
+              placeholder="Tìm theo thao tác, mã NV..."
+              prefix={<SearchOutlined className="text-slate-400" />}
+              size="small"
+              value={auditKeyword}
+              onChange={(e) => setAuditKeyword(e.target.value)}
+              onPressEnter={fetchHealth}
+              allowClear
+              style={{ width: 200 }}
+            />
+            {isGlobalScope && (
+              <Select
+                placeholder="Tất cả chi nhánh"
+                size="small"
+                value={auditBranchFilter || undefined}
+                onChange={(val) => setAuditBranchFilter(val || '')}
+                style={{ width: 140 }}
+                allowClear
+              >
+                <Option value="HN">Chi nhánh HN</Option>
+                <Option value="DN">Chi nhánh DN</Option>
+                <Option value="HCM">Chi nhánh HCM</Option>
+              </Select>
+            )}
+            <Button size="small" icon={<ReloadOutlined />} onClick={fetchHealth} />
+          </Space>
+        }
         className="shadow-xs border border-slate-200 rounded-xl"
       >
         <Table
           columns={auditColumns}
           dataSource={auditLogs}
-          rowKey={(r) => r.id || Math.random()}
-          pagination={{ pageSize: 5 }}
+          rowKey={(r) => r.id || `${r.chi_nhanh}_${r.thoi_gian}_${Math.random()}`}
+          pagination={{ pageSize: 8 }}
           size="small"
         />
       </Card>

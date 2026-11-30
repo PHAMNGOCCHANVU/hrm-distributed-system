@@ -10,20 +10,21 @@ import {
   Table,
   Spin,
   Button,
-  Divider,
+  Select,
+  Space,
 } from 'antd';
 import {
   UserOutlined,
   DollarCircleOutlined,
   FilePdfOutlined,
-  TeamOutlined,
-  TrophyOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons';
 import { useAuth } from '../../context/AuthContext';
 import employeeApi from '../../api/employeeApi';
 import payrollApi from '../../api/payrollApi';
 
 const { Title, Text } = Typography;
+const { Option } = Select;
 
 export const MyProfile = () => {
   const { user } = useAuth();
@@ -32,26 +33,50 @@ export const MyProfile = () => {
   const [salarySlip, setSalarySlip] = useState(null);
   const [colleagues, setColleagues] = useState([]);
 
+  // Dynamic month / year selection (default null -> latest available salary slip)
+  const [selectedMonth, setSelectedMonth] = useState(null);
+  const [selectedYear, setSelectedYear] = useState(null);
+
+  const fetchSalarySlip = async (month = null, year = null) => {
+    try {
+      const params = {};
+      if (month !== null) params.month = month;
+      if (year !== null) params.year = year;
+      const slipRes = await payrollApi.getMySlip(params);
+      if (slipRes && slipRes.data) {
+        setSalarySlip(slipRes.data);
+        if (month === null && year === null && slipRes.data.thang && slipRes.data.nam) {
+          setSelectedMonth(slipRes.data.thang);
+          setSelectedYear(slipRes.data.nam);
+        }
+      } else {
+        setSalarySlip(null);
+      }
+    } catch (err) {
+      console.warn('Salary slip fetch error:', err);
+      setSalarySlip(null);
+    }
+  };
+
   useEffect(() => {
     const fetchData = async () => {
       setLoading(true);
       try {
         const maNv = user?.ma_nv;
-        const [empRes, slipRes, colRes] = await Promise.allSettled([
+        const [empRes, colRes] = await Promise.allSettled([
           maNv ? employeeApi.getById(maNv) : Promise.reject('No ma_nv'),
-          payrollApi.getMySlip({ month: 3, year: 2026 }),
           employeeApi.getColleagues(),
         ]);
 
         if (empRes.status === 'fulfilled' && empRes.value?.data) {
           setProfileData(empRes.value.data);
         }
-        if (slipRes.status === 'fulfilled' && slipRes.value?.data) {
-          setSalarySlip(slipRes.value.data);
-        }
         if (colRes.status === 'fulfilled' && colRes.value?.data) {
           setColleagues(colRes.value.data.items || colRes.value.data || []);
         }
+
+        // Fetch latest salary slip without hardcoding
+        await fetchSalarySlip();
       } catch (err) {
         console.error('Fetch profile error:', err);
       } finally {
@@ -61,6 +86,12 @@ export const MyProfile = () => {
 
     fetchData();
   }, [user]);
+
+  const handlePeriodChange = (month, year) => {
+    setSelectedMonth(month);
+    setSelectedYear(year);
+    fetchSalarySlip(month, year);
+  };
 
   if (loading) {
     return (
@@ -117,7 +148,7 @@ export const MyProfile = () => {
               <Tag color="blue" className="font-semibold">
                 {user?.branch || 'HN'}
               </Tag>
-              <Tag color="cyan">{user?.role_name || 'Nhân viên'}</Tag>
+              <Tag color="cyan">{user?.role_name || user?.position || 'Nhân viên'}</Tag>
             </div>
             <div className="text-slate-500 text-sm">
               Mã nhân viên: <span className="font-mono font-semibold text-slate-700">{user?.ma_nv}</span> •{' '}
@@ -154,7 +185,9 @@ export const MyProfile = () => {
               <Descriptions.Item label="Ngày sinh">{profileData?.ngay_sinh || '—'}</Descriptions.Item>
               <Descriptions.Item label="Mã số thuế">{profileData?.ma_so_thue || '—'}</Descriptions.Item>
               <Descriptions.Item label="Trạng thái">
-                <Tag color="green">{profileData?.trang_thai || 'DangLamViec'}</Tag>
+                <Tag color={profileData?.trang_thai === 'DaNghiViec' ? 'red' : 'green'}>
+                  {profileData?.trang_thai || 'DangLamViec'}
+                </Tag>
               </Descriptions.Item>
             </Descriptions>
           </Card>
@@ -192,22 +225,58 @@ export const MyProfile = () => {
           </Card>
         </Col>
 
-        {/* Right Column: Salary Slip */}
+        {/* Right Column: Salary Slip (Dynamic Period Selection) */}
         <Col xs={24} lg={10}>
           <Card
             bordered={false}
             title={
-              <div className="flex items-center gap-2 text-slate-800">
-                <DollarCircleOutlined className="text-emerald-600" />
-                <span className="font-semibold">Phiếu Lương Kỳ Gần Nhất (03/2026)</span>
+              <div className="flex items-center justify-between w-full">
+                <div className="flex items-center gap-2 text-slate-800">
+                  <DollarCircleOutlined className="text-emerald-600" />
+                  <span className="font-semibold">
+                    Phiếu Lương {salarySlip ? `Kỳ ${salarySlip.thang}/${salarySlip.nam}` : 'Cá Nhân'}
+                  </span>
+                </div>
               </div>
+            }
+            extra={
+              <Space size="small">
+                <Select
+                  value={selectedMonth}
+                  placeholder="Tháng"
+                  size="small"
+                  style={{ width: 85 }}
+                  onChange={(m) => handlePeriodChange(m, selectedYear || 2026)}
+                >
+                  {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                    <Option key={m} value={m}>T{m}</Option>
+                  ))}
+                </Select>
+                <Select
+                  value={selectedYear}
+                  placeholder="Năm"
+                  size="small"
+                  style={{ width: 85 }}
+                  onChange={(y) => handlePeriodChange(selectedMonth || 1, y)}
+                >
+                  <Option value={2026}>2026</Option>
+                  <Option value={2025}>2025</Option>
+                </Select>
+                <Button
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  onClick={() => fetchSalarySlip(selectedMonth, selectedYear)}
+                />
+              </Space>
             }
             className="shadow-xs border border-slate-200 rounded-xl bg-gradient-to-br from-white to-slate-50"
           >
             {salarySlip ? (
               <div className="space-y-4">
                 <div className="bg-blue-50 border border-blue-100 p-4 rounded-xl text-center">
-                  <div className="text-xs font-semibold text-blue-600 uppercase">Thực lĩnh nhận về</div>
+                  <div className="text-xs font-semibold text-blue-600 uppercase">
+                    Thực lĩnh nhận về (Kỳ {salarySlip.thang}/{salarySlip.nam})
+                  </div>
                   <div className="text-3xl font-extrabold text-blue-700 font-mono mt-1">
                     {Number(salarySlip.luong_thuc_linh || 0).toLocaleString('vi-VN')} đ
                   </div>
@@ -246,7 +315,7 @@ export const MyProfile = () => {
               </div>
             ) : (
               <div className="text-center py-8 text-slate-400">
-                Chưa có dữ liệu phiếu lương cho kỳ này.
+                Chưa có dữ liệu phiếu lương cho kỳ {selectedMonth ? `T${selectedMonth}/${selectedYear}` : 'này'}.
               </div>
             )}
           </Card>

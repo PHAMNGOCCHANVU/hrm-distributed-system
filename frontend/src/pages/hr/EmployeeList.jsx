@@ -16,7 +16,6 @@ import {
 import {
   SearchOutlined,
   PlusOutlined,
-  FilterOutlined,
   ReloadOutlined,
   UserOutlined,
   FilePdfOutlined,
@@ -38,6 +37,7 @@ export const EmployeeList = () => {
   const [searchText, setSearchText] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
   const [kpiFilter, setKpiFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
 
   // Modals & Drawers
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -45,12 +45,24 @@ export const EmployeeList = () => {
   const [viewDetailModal, setViewDetailModal] = useState(false);
   const [detailData, setDetailData] = useState(null);
 
-  const isGeneralDirector = user?.role_id === 4;
-  const isBranchDirector = user?.role_id === 3;
+  // Dynamic persona permissions based on 4-concept model
+  const roleId = user?.role_id;
+  const position = user?.position || user?.ma_cv || '';
+  const systemRoles = Array.isArray(user?.system_roles)
+    ? user.system_roles
+    : (user?.system_roles ? [user.system_roles] : []);
+  const deptName = user?.department_name || '';
+
+  const isCEO = roleId === 4 || position === 'CEO' || position === 'TGD' || systemRoles.includes('GROUP_EXECUTIVE');
+  const isBranchDirector = (roleId === 3 || position === 'GD_CN' || position === 'GD' || systemRoles.includes('BRANCH_DIRECTOR')) && !isCEO;
   const isHR =
-    user?.department_name?.toLowerCase().includes('nhân sự') ||
-    user?.department_id === 'PB_HN_02' ||
-    user?.role_id === 2;
+    systemRoles.includes('HR_SPECIALIST') ||
+    deptName.toLowerCase().includes('nhân sự') ||
+    user?.department_id?.includes('HR');
+
+  const isGlobalScope = user?.scope === 'GLOBAL' || user?.data_scope === 'GLOBAL' || isCEO;
+
+  const canCreate = isHR || isCEO;
 
   const fetchEmployees = async (page = 1, pageSize = 10) => {
     setLoading(true);
@@ -62,6 +74,7 @@ export const EmployeeList = () => {
       if (searchText) params.search = searchText;
       if (branchFilter) params.branch = branchFilter;
       if (kpiFilter) params.kpi_grade = kpiFilter;
+      if (statusFilter) params.status = statusFilter;
 
       const res = await employeeApi.getAll(params);
       if (res && res.data) {
@@ -81,7 +94,7 @@ export const EmployeeList = () => {
 
   useEffect(() => {
     fetchEmployees(1, pagination.pageSize);
-  }, [branchFilter, kpiFilter]);
+  }, [branchFilter, kpiFilter, statusFilter]);
 
   const handleSearch = () => {
     fetchEmployees(1, pagination.pageSize);
@@ -111,13 +124,14 @@ export const EmployeeList = () => {
     setIsFormOpen(true);
   };
 
-  const handleDelete = async (maNv) => {
+  // Soft-offboarding handler
+  const handleOffboard = async (maNv) => {
     try {
       await employeeApi.delete(maNv);
-      message.success(`Đã xóa thành công nhân viên ${maNv}`);
+      message.success(`Đã chuyển nhân viên ${maNv} sang trạng thái nghỉ việc và vô hiệu hóa tài khoản thành công!`);
       fetchEmployees(pagination.current, pagination.pageSize);
     } catch (err) {
-      console.error('Delete employee error:', err);
+      console.error('Offboard employee error:', err);
     }
   };
 
@@ -132,7 +146,7 @@ export const EmployeeList = () => {
       {/* Search and Action Bar */}
       <Card bordered={false} className="shadow-xs border border-slate-200 rounded-xl">
         <Row gutter={[16, 16]} justify="space-between" align="middle">
-          <Col xs={24} md={16} lg={18}>
+          <Col xs={24} md={18} lg={19}>
             <div className="flex flex-wrap items-center gap-3">
               <Input
                 placeholder="Tìm theo Tên, Mã NV, Email..."
@@ -140,12 +154,12 @@ export const EmployeeList = () => {
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 onPressEnter={handleSearch}
-                style={{ width: 260 }}
+                style={{ width: 240 }}
                 allowClear
               />
 
-              {/* Branch filter: Enabled for General Director & Finance */}
-              {(isGeneralDirector || user?.department_name?.toLowerCase().includes('tài vụ')) && (
+              {/* Branch filter: Enabled for Global Scope users (CEO, HQ HR, HQ Finance) */}
+              {isGlobalScope && (
                 <Select
                   placeholder="Tất cả Chi nhánh"
                   value={branchFilter || undefined}
@@ -160,10 +174,22 @@ export const EmployeeList = () => {
               )}
 
               <Select
+                placeholder="Trạng thái"
+                value={statusFilter || undefined}
+                onChange={(val) => setStatusFilter(val || '')}
+                style={{ width: 150 }}
+                allowClear
+              >
+                <Option value="">Tất cả trạng thái</Option>
+                <Option value="DangLamViec">Đang làm việc</Option>
+                <Option value="DaNghiViec">Đã nghỉ việc</Option>
+              </Select>
+
+              <Select
                 placeholder="Lọc theo KPI"
                 value={kpiFilter || undefined}
                 onChange={(val) => setKpiFilter(val || '')}
-                style={{ width: 150 }}
+                style={{ width: 140 }}
                 allowClear
               >
                 <Option value="A">Hạng A (Xuất sắc)</Option>
@@ -180,8 +206,8 @@ export const EmployeeList = () => {
             </div>
           </Col>
 
-          <Col xs={24} md={8} lg={6} className="text-right">
-            {isHR && (
+          <Col xs={24} md={6} lg={5} className="text-right">
+            {canCreate && (
               <Button
                 type="primary"
                 icon={<PlusOutlined />}
@@ -206,7 +232,7 @@ export const EmployeeList = () => {
         onTableChange={handleTableChange}
         onView={handleView}
         onEdit={handleEdit}
-        onDelete={handleDelete}
+        onDelete={handleOffboard}
         currentUser={user}
       />
 
@@ -274,7 +300,9 @@ export const EmployeeList = () => {
                 {detailData.ma_so_thue || '—'}
               </Descriptions.Item>
               <Descriptions.Item label="Trạng thái" span={1}>
-                <Tag color="green">{detailData.trang_thai || 'DangLamViec'}</Tag>
+                <Tag color={detailData.trang_thai === 'DaNghiViec' ? 'red' : 'green'}>
+                  {detailData.trang_thai || 'DangLamViec'}
+                </Tag>
               </Descriptions.Item>
               <Descriptions.Item label="Bản Scan CV" span={2}>
                 {detailData.url_cv ? (

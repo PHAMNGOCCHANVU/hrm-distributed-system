@@ -17,13 +17,19 @@ def get_payroll_list(
 ) -> List[PayrollItem]:
     """
     Tra cứu bảng lương với phân quyền và PII Masking:
-    - Chặn Quản trị Kỹ thuật (SYSTEM_OPERATOR) truy cập.
-    - Tổng giám đốc: Xem toàn bộ các chi nhánh.
-    - Giám đốc chi nhánh: Chỉ xem được chi nhánh mình phụ trách.
-    - Phòng Tài Vụ: Xem toàn bộ, nhưng PII của nhân viên các phòng khác bị che (Section 1.3 B).
+    - Chặn Quản trị Kỹ thuật (SYSTEM_OPERATOR) truy cập nếu không có vai trò tài chính/lãnh đạo.
+    - Tổng giám đốc / Finance cấp Tập đoàn (GLOBAL): Xem toàn bộ các chi nhánh, hỗ trợ lọc ?branch=.
+    - Giám đốc chi nhánh / Finance cấp Chi nhánh (BRANCH): Bị khóa cứng theo chi nhánh quản lý.
+    - Phòng Tài Vụ: PII của nhân viên các phòng khác bị che (Section 1.3 B).
     """
-    # 0. Chặn SYSTEM_OPERATOR không có vai trò tài vụ
-    if "SYSTEM_OPERATOR" in current_user.system_roles and not any(r in current_user.system_roles for r in ["FINANCE_SPECIALIST", "GROUP_EXECUTIVE", "BRANCH_DIRECTOR"]):
+    dept_name_lower = (current_user.department_name or "").lower()
+    is_finance_user = ("tài vụ" in dept_name_lower or "tài chính" in dept_name_lower or "FINANCE_SPECIALIST" in current_user.system_roles)
+    is_ceo = (current_user.role_name == "Tổng giám đốc" or current_user.role_id == 4 or "GROUP_EXECUTIVE" in current_user.system_roles)
+    is_branch_dir = (current_user.role_name in ["Giám đốc", "Giám đốc chi nhánh"] or current_user.role_id == 3 or "BRANCH_DIRECTOR" in current_user.system_roles)
+    is_operator = ("SYSTEM_OPERATOR" in current_user.system_roles)
+
+    # 0. Chặn SYSTEM_OPERATOR không có vai trò tài vụ/lãnh đạo
+    if is_operator and not (is_finance_user or is_ceo or is_branch_dir):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "FORBIDDEN", "message": "Quản trị kỹ thuật (System Operator) không có quyền truy cập bảng lương!"}
@@ -31,13 +37,13 @@ def get_payroll_list(
 
     filter_branch = branch
 
-    # 1. Kiểm tra thẩm quyền truy cập
-    if current_user.role_name == "Tổng giám đốc" or current_user.role_id == 4 or "GROUP_EXECUTIVE" in current_user.system_roles:
-        pass
-    elif current_user.role_name in ["Giám đốc", "Giám đốc chi nhánh"] or current_user.role_id == 3 or "BRANCH_DIRECTOR" in current_user.system_roles:
+    # 1. Kiểm tra thẩm quyền truy cập và áp dụng Scope
+    if is_ceo:
+        filter_branch = branch
+    elif is_finance_user and current_user.scope == "GLOBAL":
+        filter_branch = branch
+    elif is_branch_dir or (is_finance_user and current_user.scope == "BRANCH"):
         filter_branch = current_user.branch
-    elif "Phòng Tài Vụ" in current_user.department_name or "FINANCE_SPECIALIST" in current_user.system_roles:
-        pass
     else:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -52,7 +58,6 @@ def get_payroll_list(
     )
 
     items: List[PayrollItem] = []
-    is_finance_user = ("Phòng Tài Vụ" in current_user.department_name or "FINANCE_SPECIALIST" in current_user.system_roles)
 
     for r in records:
         ho_ten = r.get("hoten")
@@ -60,7 +65,7 @@ def get_payroll_list(
         email = r.get("email")
         is_pii_masked = False
 
-        # 2. PII Masking cho Phòng Tài Vụ:
+        # 2. PII Masking cho Phòng Tài Vụ (với nhân viên ngoài phòng ban của tài vụ):
         if is_finance_user and r.get("mapb") != current_user.department_id:
             ho_ten = "*** Bảo mật ***"
             sdt = "*** Bảo mật ***"
@@ -148,7 +153,8 @@ def update_payroll(
         thao_tac="CAP_NHAT_LUONG",
         tac_dong_len_nv=ma_nv,
         chi_tiet=f"Cập nhật lương {payload.thang}/{payload.nam}: CB={payload.luong_co_ban}, PC={payload.phu_cap}, T={payload.thuong}, KT={payload.khau_tru}",
-        site_key=target_site
+        site_key=target_site,
+        branch=target_branch
     )
 
     return PayrollUpdateResponseData(
@@ -169,7 +175,7 @@ def get_my_salary_slip(
     month: Optional[int] = None,
     year: Optional[int] = None
 ) -> SalarySlipResponse:
-    """Lấy phiếu lương cá nhân của nhân viên hiện tại."""
+    """Lấy phiếu lương cá nhân của nhân viên hiện tại. Mặc định lấy kỳ mới nhất."""
     slip = payroll_repo.get_salary_slip(
         ma_nv=current_user.ma_nv,
         month=month,

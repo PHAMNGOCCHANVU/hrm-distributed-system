@@ -14,7 +14,7 @@ import {
   message,
   Space,
 } from 'antd';
-import { DollarOutlined, EditOutlined, ReloadOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { DollarOutlined, EditOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useAuth } from '../../context/AuthContext';
 import payrollApi from '../../api/payrollApi';
 
@@ -29,22 +29,27 @@ export const PayrollManager = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
 
-  // Filters
-  const [month, setMonth] = useState(3);
-  const [year, setYear] = useState(2026);
+  // Filters: allow selecting 'all' or specific month/year
+  // Not locking to March 2026; support selecting any month or all
+  const [month, setMonth] = useState(null); // null means All / Latest available
+  const [year, setYear] = useState(null);  // null means All / Latest
   const [branchFilter, setBranchFilter] = useState('');
 
   const [form] = Form.useForm();
 
-  const isGeneralDirector = user?.role_id === 4;
-  const isBranchDirector = user?.role_id === 3;
+  const isGeneralDirector = user?.role_id === 4 || user?.position === 'CEO' || user?.position === 'TGD';
+  const isBranchDirector = user?.role_id === 3 || user?.position === 'GD_CN' || user?.position === 'GD';
+  const isGlobalScope = user?.scope === 'GLOBAL' || user?.data_scope === 'GLOBAL' || isGeneralDirector;
   const canUpdateSalary = isGeneralDirector || isBranchDirector;
 
   const fetchPayroll = async () => {
     setLoading(true);
     try {
-      const params = { month, year };
+      const params = {};
+      if (month !== null) params.month = month;
+      if (year !== null) params.year = year;
       if (branchFilter) params.branch = branchFilter;
+
       const res = await payrollApi.getPayroll(params);
       if (res && res.data) {
         setPayrollList(Array.isArray(res.data) ? res.data : res.data.items || []);
@@ -63,6 +68,8 @@ export const PayrollManager = () => {
   const handleOpenEdit = (record) => {
     setSelectedRecord(record);
     form.setFieldsValue({
+      thang: record.thang || month || 11,
+      nam: record.nam || year || 2026,
       luong_co_ban: Number(record.luong_co_ban) || 0,
       phu_cap: Number(record.phu_cap) || 0,
       thuong: Number(record.thuong) || 0,
@@ -77,8 +84,8 @@ export const PayrollManager = () => {
       setUpdating(true);
 
       const payload = {
-        thang: month,
-        nam: year,
+        thang: values.thang,
+        nam: values.nam,
         luong_co_ban: values.luong_co_ban,
         phu_cap: values.phu_cap,
         thuong: values.thuong,
@@ -108,6 +115,17 @@ export const PayrollManager = () => {
             {record.ma_nv} • <Tag color="blue">{record.chi_nhanh || record.ma_cn}</Tag>
           </div>
         </div>
+      ),
+    },
+    {
+      title: 'Kỳ Lương',
+      key: 'period',
+      width: 100,
+      align: 'center',
+      render: (_, record) => (
+        <Tag color="cyan" className="font-mono">
+          {record.thang ? `T${record.thang}/${record.nam}` : 'Mới nhất'}
+        </Tag>
       ),
     },
     {
@@ -214,12 +232,19 @@ export const PayrollManager = () => {
               Quản trị Lương & Quyết toán Quỹ lương
             </Title>
             <Text className="text-slate-500 text-xs">
-              Công thức: Lương thực lĩnh = Lương cơ bản + Phụ cấp + Thưởng - Khấu trừ
+              Công thức: Lương thực lĩnh = Lương cơ bản + Phụ cấp + Thưởng - Khấu trừ. Tự động hiển thị kỳ lương khả dụng.
             </Text>
           </div>
 
-          <div className="flex items-center gap-3">
-            <Select value={month} onChange={(val) => setMonth(val)} style={{ width: 110 }}>
+          <div className="flex flex-wrap items-center gap-3">
+            <Select
+              value={month}
+              onChange={(val) => setMonth(val)}
+              style={{ width: 130 }}
+              placeholder="Chọn Tháng"
+              allowClear
+            >
+              <Option value={null}>Tất cả tháng</Option>
               {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
                 <Option key={m} value={m}>
                   Tháng {m}
@@ -227,12 +252,19 @@ export const PayrollManager = () => {
               ))}
             </Select>
 
-            <Select value={year} onChange={(val) => setYear(val)} style={{ width: 100 }}>
+            <Select
+              value={year}
+              onChange={(val) => setYear(val)}
+              style={{ width: 120 }}
+              placeholder="Chọn Năm"
+              allowClear
+            >
+              <Option value={null}>Tất cả năm</Option>
               <Option value={2026}>2026</Option>
               <Option value={2025}>2025</Option>
             </Select>
 
-            {isGeneralDirector && (
+            {isGlobalScope && (
               <Select
                 placeholder="Tất cả Chi nhánh"
                 value={branchFilter || undefined}
@@ -257,7 +289,7 @@ export const PayrollManager = () => {
       <Table
         columns={columns}
         dataSource={payrollList}
-        rowKey={(record) => record.ma_luong || record.ma_nv}
+        rowKey={(record) => record.ma_luong || `${record.ma_nv}_${record.thang}_${record.nam}` || record.ma_nv}
         loading={loading}
         pagination={{ pageSize: 15 }}
         className="border border-slate-200 rounded-lg overflow-hidden bg-white shadow-sm"
@@ -290,6 +322,26 @@ export const PayrollManager = () => {
         ]}
       >
         <Form form={form} layout="vertical" className="mt-4">
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item name="thang" label="Tháng" rules={[{ required: true }]}>
+                <Select>
+                  {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                    <Option key={m} value={m}>Tháng {m}</Option>
+                  ))}
+                </Select>
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="nam" label="Năm" rules={[{ required: true }]}>
+                <Select>
+                  <Option value={2026}>2026</Option>
+                  <Option value={2025}>2025</Option>
+                </Select>
+              </Form.Item>
+            </Col>
+          </Row>
+
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item

@@ -22,16 +22,6 @@ def get_current_user_info(current_user: CurrentUser = Depends(get_current_user))
     """
     return ApiResponse(
         success=True,
-        data=UserPayload(
-            ma_nv=current_user.ma_nv,
-            username=current_user.username,
-            full_name=current_user.full_name,
-            role_id=current_user.role_id,
-            role_name=current_user.role_name,
-            department_id=current_user.department_id,
-            department_name=current_user.department_name,
-            branch=current_user.branch,
-            scope=current_user.scope
-        ),
+        data=current_user,
         message="Lấy thông tin phiên hiện tại thành công"
     )

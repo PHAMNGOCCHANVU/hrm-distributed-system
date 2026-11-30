@@ -42,11 +42,22 @@ export const AppointmentPage = () => {
   const [form] = Form.useForm();
   const [approveForm] = Form.useForm();
 
-  const isCEO = user?.role_id === 4 || user?.position === 'CEO' || user?.position === 'TGD';
-  const isBranchDirector = user?.role_id === 3 || user?.position === 'GD_CN' || user?.position === 'GD';
-  const isHR = user?.department_name?.toLowerCase().includes('nhân sự') || user?.department_id?.includes('HR');
+  const roleId = user?.role_id;
+  const position = user?.position || user?.ma_cv || '';
+  const systemRoles = Array.isArray(user?.system_roles)
+    ? user.system_roles
+    : (user?.system_roles ? [user.system_roles] : []);
+  const deptName = user?.department_name || '';
 
-  const canPropose = isHR || isCEO;
+  const isCEO = roleId === 4 || position === 'CEO' || position === 'TGD' || systemRoles.includes('GROUP_EXECUTIVE');
+  const isBranchDirector = (roleId === 3 || position === 'GD_CN' || position === 'GD' || systemRoles.includes('BRANCH_DIRECTOR')) && !isCEO;
+  const isHR =
+    systemRoles.includes('HR_SPECIALIST') ||
+    deptName.toLowerCase().includes('nhân sự') ||
+    user?.department_id?.includes('HR');
+  const isDeptManager = roleId === 2 || position === 'TP' || systemRoles.includes('DEPT_MANAGER');
+
+  const canPropose = isHR || isCEO || isBranchDirector || isDeptManager;
   const canApprove = isCEO || isBranchDirector;
 
   const fetchAppointments = async () => {
@@ -76,6 +87,7 @@ export const AppointmentPage = () => {
       setSubmitting(true);
       const payload = {
         ma_nv: values.ma_nv,
+        loai_quyet_dinh: values.loai_quyet_dinh || 'BO_NHIEM',
         chuc_vu_moi: values.chuc_vu_moi,
         ma_pb_moi: values.ma_pb_moi,
         ma_cn_moi: values.ma_cn_moi,
@@ -84,7 +96,7 @@ export const AppointmentPage = () => {
       };
 
       await appointmentApi.createAppointment(payload);
-      message.success('Tạo phiếu đề xuất bổ nhiệm thành công! Đang chờ Lãnh đạo phê duyệt.');
+      message.success('Tạo phiếu đề xuất thành công! Đang chờ Lãnh đạo thẩm định và phê duyệt.');
       setIsModalOpen(false);
       form.resetFields();
       fetchAppointments();
@@ -99,7 +111,9 @@ export const AppointmentPage = () => {
     try {
       const values = await approveForm.validateFields();
       setSubmitting(true);
-      await appointmentApi.approveAppointment(selectedAppointment.id || selectedAppointment.ma_quyet_dinh, {
+      const id = selectedAppointment.id || selectedAppointment.ma_quyet_dinh;
+
+      await appointmentApi.approveAppointment(id, {
         decision,
         comment: values.comment || (decision === 'APPROVED' ? 'Chấp thuận đề xuất' : 'Từ chối đề xuất'),
       });
@@ -115,12 +129,33 @@ export const AppointmentPage = () => {
     }
   };
 
+  const getDecisionTypeTag = (type) => {
+    switch (type) {
+      case 'BO_NHIEM':
+        return <Tag color="blue">Bổ nhiệm</Tag>;
+      case 'MIEN_NHIEM':
+        return <Tag color="orange">Miễn nhiệm</Tag>;
+      case 'DIEU_CHUYEN_PHONG':
+        return <Tag color="cyan">Chuyển phòng</Tag>;
+      case 'DIEU_CHUYEN_CHI_NHANH':
+        return <Tag color="purple">Chuyển Chi nhánh</Tag>;
+      default:
+        return <Tag color="default">{type || 'Bổ nhiệm'}</Tag>;
+    }
+  };
+
   const columns = [
     {
       title: 'Mã Phiếu',
       dataIndex: 'ma_quyet_dinh',
       key: 'ma_quyet_dinh',
-      render: (val, r) => <span className="font-mono font-semibold">{val || r.id || 'QD_2026_01'}</span>,
+      render: (val, r) => <span className="font-mono font-semibold">{val || r.id}</span>,
+    },
+    {
+      title: 'Loại Quyết Định',
+      dataIndex: 'loai_quyet_dinh',
+      key: 'loai_quyet_dinh',
+      render: (val) => getDecisionTypeTag(val),
     },
     {
       title: 'Nhân sự',
@@ -128,7 +163,9 @@ export const AppointmentPage = () => {
       render: (_, r) => (
         <div>
           <div className="font-semibold text-slate-800">{r.ho_ten || r.ma_nv}</div>
-          <div className="text-xs font-mono text-slate-400">{r.ma_nv}</div>
+          <div className="text-xs font-mono text-slate-400">
+            {r.ma_nv} • Shard hiện tại: <Tag color="default">{r.ma_cn_cu || 'HN'}</Tag>
+          </div>
         </div>
       ),
     },
@@ -137,9 +174,14 @@ export const AppointmentPage = () => {
       key: 'target',
       render: (_, r) => (
         <div>
-          <Tag color="blue">{r.chuc_vu_moi || r.MaCVMoi || 'TP'}</Tag>
+          <Tag color="blue">{r.chuc_vu_moi || r.MaCVMoi || 'NV'}</Tag>
           <span className="text-xs text-slate-700">{r.ten_pb_moi || r.ma_pb_moi}</span>
-          <div className="text-[11px] text-slate-400 font-mono">Chi nhánh: {r.ma_cn_moi}</div>
+          <div className="text-[11px] text-slate-400 font-mono">
+            Chi nhánh đích: <strong>{r.ma_cn_moi}</strong>
+            {r.ma_cn_cu && r.ma_cn_moi && r.ma_cn_cu !== r.ma_cn_moi && (
+              <span className="text-purple-600 font-bold ml-1">(Cross-Shard)</span>
+            )}
+          </div>
         </div>
       ),
     },
@@ -179,7 +221,7 @@ export const AppointmentPage = () => {
               setApproveModalOpen(true);
             }}
           >
-            Xem xét & Duyệt
+            Thẩm định & Duyệt
           </Button>
         );
       },
@@ -199,7 +241,7 @@ export const AppointmentPage = () => {
                 Quy trình Bổ nhiệm & Điều chuyển Nhân sự (Maker - Checker)
               </Title>
               <Text className="text-slate-500 text-xs">
-                Chuyên viên Nhân sự đề xuất $\rightarrow$ Lãnh đạo thẩm quyền (CEO / Giám đốc Chi nhánh) thẩm định & phê duyệt
+                Hỗ trợ 4 loại quyết định: Bổ nhiệm, Miễn nhiệm, Điều chuyển phòng ban, và Điều chuyển liên Chi nhánh (Cross-Shard Transfer Saga)
               </Text>
             </div>
           </div>
@@ -212,10 +254,18 @@ export const AppointmentPage = () => {
               <Button
                 type="primary"
                 icon={<PlusOutlined />}
-                onClick={() => setIsModalOpen(true)}
+                onClick={() => {
+                  form.resetFields();
+                  form.setFieldsValue({
+                    loai_quyet_dinh: 'BO_NHIEM',
+                    chuc_vu_moi: 'TP',
+                    ma_cn_moi: user?.branch || 'HN',
+                  });
+                  setIsModalOpen(true);
+                }}
                 className="bg-blue-600 font-semibold"
               >
-                Tạo Đề Xuất Bổ Nhiệm
+                Tạo Đề Xuất Bổ Nhiệm / Điều Chuyển
               </Button>
             )}
           </div>
@@ -232,19 +282,37 @@ export const AppointmentPage = () => {
 
       {/* Modal Maker: Create Appointment */}
       <Modal
-        title="Lập Đề Xuất Bổ Nhiệm / Điều Chuyển (Maker)"
+        title="Lập Đề Xuất Bổ Nhiệm / Điều Chuyển Nhân Sự (Maker)"
         open={isModalOpen}
         onCancel={() => setIsModalOpen(false)}
         onOk={handleCreate}
         confirmLoading={submitting}
         okText="Gửi đề xuất"
         cancelText="Hủy"
-        width={600}
+        width={650}
       >
         <Form form={form} layout="vertical" className="mt-4">
-          <Form.Item name="ma_nv" label="Mã nhân sự" rules={[{ required: true, message: 'Nhập mã NV' }]}>
-            <Input placeholder="VD: NV_DN_01" />
-          </Form.Item>
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item
+                name="loai_quyet_dinh"
+                label="Loại quyết định"
+                rules={[{ required: true, message: 'Chọn loại quyết định' }]}
+              >
+                <Select placeholder="Chọn loại quyết định">
+                  <Option value="BO_NHIEM">Bổ nhiệm Chức vụ (BO_NHIEM)</Option>
+                  <Option value="MIEN_NHIEM">Miễn nhiệm Chức vụ (MIEN_NHIEM)</Option>
+                  <Option value="DIEU_CHUYEN_PHONG">Điều chuyển Phòng ban (DIEU_CHUYEN_PHONG)</Option>
+                  <Option value="DIEU_CHUYEN_CHI_NHANH">Điều chuyển Chi nhánh (DIEU_CHUYEN_CHI_NHANH)</Option>
+                </Select>
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="ma_nv" label="Mã nhân sự" rules={[{ required: true, message: 'Nhập mã NV' }]}>
+                <Input placeholder="VD: NV_HN_02 hoặc NV_DN_01" />
+              </Form.Item>
+            </Col>
+          </Row>
 
           <Row gutter={16}>
             <Col span={12}>
@@ -259,9 +327,9 @@ export const AppointmentPage = () => {
             <Col span={12}>
               <Form.Item name="ma_cn_moi" label="Chi nhánh mục tiêu" rules={[{ required: true }]}>
                 <Select placeholder="Chọn chi nhánh">
-                  <Option value="HN">Hà Nội</Option>
-                  <Option value="DN">Đà Nẵng</Option>
-                  <Option value="HCM">TP.HCM</Option>
+                  <Option value="HN">Hà Nội (site_hn)</Option>
+                  <Option value="DN">Đà Nẵng (site_dn)</Option>
+                  <Option value="HCM">TP.HCM (site_hcm)</Option>
                 </Select>
               </Form.Item>
             </Col>
@@ -277,8 +345,8 @@ export const AppointmentPage = () => {
             </Select>
           </Form.Item>
 
-          <Form.Item name="ly_do" label="Lý do / Căn cứ bổ nhiệm" rules={[{ required: true }]}>
-            <Input.TextArea rows={3} placeholder="Quy hoạch cán bộ nguồn, đáp ứng năng lực xuất sắc..." />
+          <Form.Item name="ly_do" label="Lý do / Căn cứ đề xuất" rules={[{ required: true }]}>
+            <Input.TextArea rows={3} placeholder="Điều động cán bộ nguồn, tăng cường nhân sự, đánh giá năng lực..." />
           </Form.Item>
 
           <Form.Item name="ngay_hieu_luc" label="Ngày có hiệu lực">
@@ -289,7 +357,7 @@ export const AppointmentPage = () => {
 
       {/* Modal Checker: Approve/Reject */}
       <Modal
-        title={`Phê Duyệt Đề Xuất Bổ Nhiệm: ${selectedAppointment?.ho_ten || selectedAppointment?.ma_nv}`}
+        title={`Phê Duyệt Đề Xuất: ${selectedAppointment?.ho_ten || selectedAppointment?.ma_nv}`}
         open={approveModalOpen}
         onCancel={() => setApproveModalOpen(false)}
         footer={[
@@ -303,18 +371,19 @@ export const AppointmentPage = () => {
             onClick={() => handleApproveSubmit('APPROVED')}
             loading={submitting}
           >
-            Chấp thuận & Ban hành Quyết định
+            Chấp thuận & Thực thi Quyết định
           </Button>,
         ]}
       >
         <Form form={approveForm} layout="vertical" className="mt-4">
           <div className="p-3 bg-slate-50 border rounded-lg mb-4 text-xs space-y-1">
             <div><strong>Nhân sự:</strong> {selectedAppointment?.ho_ten} ({selectedAppointment?.ma_nv})</div>
-            <div><strong>Vị trí bổ nhiệm:</strong> {selectedAppointment?.chuc_vu_moi} - {selectedAppointment?.ma_pb_moi}</div>
+            <div><strong>Loại quyết định:</strong> {selectedAppointment?.loai_quyet_dinh}</div>
+            <div><strong>Vị trí bổ nhiệm:</strong> {selectedAppointment?.chuc_vu_moi} - {selectedAppointment?.ma_pb_moi} (Chi nhánh: {selectedAppointment?.ma_cn_moi})</div>
             <div><strong>Lý do:</strong> {selectedAppointment?.ly_do}</div>
           </div>
           <Form.Item name="comment" label="Ý kiến Lãnh đạo phê duyệt">
-            <Input.TextArea rows={3} placeholder="Nhập nhận xét hoặc chỉ đạo thi hành..." />
+            <Input.TextArea rows={3} placeholder="Nhập ý kiến chỉ đạo hoặc nhận xét thẩm định..." />
           </Form.Item>
         </Form>
       </Modal>

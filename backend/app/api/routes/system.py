@@ -27,15 +27,23 @@ def get_health():
 @router.get("/audit-logs", response_model=ApiResponse[AuditLogPagination])
 def get_audit_logs(
     keyword: Optional[str] = Query(None),
+    branch: Optional[str] = Query(None, description="Lọc theo mã chi nhánh (HN, DN, HCM)"),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100),
-    current_user: CurrentUser = Depends(require_roles(3, 4, "Giám đốc", "Tổng giám đốc", "Trưởng phòng"))
+    current_user: CurrentUser = Depends(require_roles(2, 3, 4, "Giám đốc", "Tổng giám đốc", "Trưởng phòng"))
 ):
     """
-    Tra cứu nhật ký kiểm toán hệ thống (Audit Trail).
+    Tra cứu nhật ký kiểm toán hệ thống toàn cục từ 3 shards qua Coordinator View.
+    - Người dùng cấp GLOBAL (CEO, System Operator Tập đoàn): Xem toàn quốc, hỗ trợ lọc ?branch=.
+    - Người dùng cấp BRANCH (Giám đốc chi nhánh, Vận hành chi nhánh): Bị khóa cứng theo chi nhánh mình.
     """
+    filter_branch = branch
+    if current_user.scope == "BRANCH":
+        filter_branch = current_user.branch
+
     logs_pagination = system_service.get_audit_trail(
         keyword=keyword,
+        branch=filter_branch,
         page=page,
         page_size=page_size
     )

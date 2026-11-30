@@ -1,6 +1,12 @@
 import React from 'react';
 import { Table, Tag, Avatar, Space, Button, Tooltip, Popconfirm } from 'antd';
-import { EditOutlined, DeleteOutlined, EyeOutlined, LockOutlined, UserOutlined } from '@ant-design/icons';
+import {
+  EditOutlined,
+  EyeOutlined,
+  LockOutlined,
+  UserOutlined,
+  UserDeleteOutlined,
+} from '@ant-design/icons';
 
 /**
  * EmployeeTable: Ant Design table with RBAC-sensitive masking and column control
@@ -12,20 +18,26 @@ export const EmployeeTable = ({
   onTableChange,
   onView,
   onEdit,
-  onDelete,
+  onDelete, // Soft-offboarding trigger
   currentUser,
 }) => {
-  // Determine role permissions
+  // Determine permissions according to system_roles, position, and scope
   const roleId = currentUser?.role_id;
-  const isHR =
-    currentUser?.department_name?.toLowerCase().includes('nhân sự') ||
-    currentUser?.department_id === 'PB_HN_02' ||
-    roleId === 4; // General Director can do read operations
+  const position = currentUser?.position || currentUser?.ma_cv || '';
+  const systemRoles = Array.isArray(currentUser?.system_roles)
+    ? currentUser.system_roles
+    : (currentUser?.system_roles ? [currentUser.system_roles] : []);
+  const deptName = currentUser?.department_name || '';
 
-  const canEdit =
-    currentUser?.department_name?.toLowerCase().includes('nhân sự') ||
-    roleId === 2 ||
-    roleId === 4;
+  const isCEO = roleId === 4 || position === 'CEO' || position === 'TGD' || systemRoles.includes('GROUP_EXECUTIVE');
+  const isBranchDirector = (roleId === 3 || position === 'GD_CN' || position === 'GD' || systemRoles.includes('BRANCH_DIRECTOR')) && !isCEO;
+  const isHR =
+    systemRoles.includes('HR_SPECIALIST') ||
+    deptName.toLowerCase().includes('nhân sự') ||
+    currentUser?.department_id?.includes('HR');
+
+  const canEdit = isCEO || isBranchDirector || isHR || roleId === 2;
+  const canOffboard = isCEO || isBranchDirector || isHR;
 
   const columns = [
     {
@@ -33,18 +45,25 @@ export const EmployeeTable = ({
       key: 'employee',
       width: 240,
       render: (_, record) => {
-        const isMasked = record.ho_ten === '*** Bảo mật ***';
+        const isTerminated = record.trang_thai === 'DaNghiViec';
         return (
           <div className="flex items-center gap-3">
             <Avatar
               src={record.url_avatar}
               icon={<UserOutlined />}
               size={42}
-              className="flex-shrink-0 bg-blue-100 text-blue-600 border border-slate-200"
+              className={`flex-shrink-0 border border-slate-200 ${
+                isTerminated ? 'bg-slate-200 text-slate-400' : 'bg-blue-100 text-blue-600'
+              }`}
             />
             <div className="min-w-0">
-              <div className="font-semibold text-slate-900 truncate">
-                {record.ho_ten || 'Chưa cập nhật'}
+              <div className="flex items-center gap-1.5">
+                <span className={`font-semibold truncate ${isTerminated ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                  {record.ho_ten || 'Chưa cập nhật'}
+                </span>
+                {isTerminated && (
+                  <Tag color="red" className="text-[10px] px-1 py-0 leading-normal">Đã nghỉ việc</Tag>
+                )}
               </div>
               <div className="text-xs text-slate-400 font-mono">
                 {record.ma_nv} • {record.phai || 'N/A'}
@@ -89,6 +108,17 @@ export const EmployeeTable = ({
       ),
     },
     {
+      title: 'Trạng thái',
+      key: 'status',
+      width: 120,
+      render: (_, record) => {
+        const s = record.trang_thai || 'DangLamViec';
+        if (s === 'DaNghiViec') return <Tag color="error">Đã nghỉ việc</Tag>;
+        if (s === 'DaChuyenChiNhanh') return <Tag color="default">Đã chuyển CN</Tag>;
+        return <Tag color="success">Đang làm việc</Tag>;
+      },
+    },
+    {
       title: 'KPI Q1',
       dataIndex: 'kpi_q1',
       key: 'kpi_q1',
@@ -127,50 +157,58 @@ export const EmployeeTable = ({
       key: 'actions',
       width: 140,
       align: 'center',
-      render: (_, record) => (
-        <Space size="small">
-          {onView && (
-            <Tooltip title="Xem chi tiết hồ sơ">
-              <Button
-                type="text"
-                size="small"
-                icon={<EyeOutlined />}
-                onClick={() => onView(record)}
-              />
-            </Tooltip>
-          )}
-          {canEdit && onEdit && (
-            <Tooltip title="Chỉnh sửa hồ sơ">
-              <Button
-                type="text"
-                size="small"
-                className="text-blue-600 hover:text-blue-800"
-                icon={<EditOutlined />}
-                onClick={() => onEdit(record)}
-              />
-            </Tooltip>
-          )}
-          {canEdit && onDelete && (
-            <Popconfirm
-              title="Xóa nhân viên"
-              description={`Bạn có chắc muốn xóa nhân sự ${record.ho_ten}?`}
-              onConfirm={() => onDelete(record.ma_nv)}
-              okText="Đồng ý"
-              cancelText="Hủy"
-              okButtonProps={{ danger: true }}
-            >
-              <Tooltip title="Xóa nhân sự">
+      render: (_, record) => {
+        const isTerminated = record.trang_thai === 'DaNghiViec';
+        const isSelf = record.ma_nv === currentUser?.ma_nv;
+        return (
+          <Space size="small">
+            {onView && (
+              <Tooltip title="Xem chi tiết hồ sơ">
                 <Button
                   type="text"
                   size="small"
-                  danger
-                  icon={<DeleteOutlined />}
+                  icon={<EyeOutlined />}
+                  onClick={() => onView(record)}
                 />
               </Tooltip>
-            </Popconfirm>
-          )}
-        </Space>
-      ),
+            )}
+            {canEdit && onEdit && !isTerminated && (
+              <Tooltip title="Chỉnh sửa hồ sơ">
+                <Button
+                  type="text"
+                  size="small"
+                  className="text-blue-600 hover:text-blue-800"
+                  icon={<EditOutlined />}
+                  onClick={() => onEdit(record)}
+                />
+              </Tooltip>
+            )}
+            {canOffboard && onDelete && !isTerminated && !isSelf && (
+              <Popconfirm
+                title="Cho nhân sự nghỉ việc (Soft-Offboarding)"
+                description={
+                  <div className="max-w-xs text-xs">
+                    Thao tác này sẽ chuyển trạng thái của <strong>{record.ho_ten} ({record.ma_nv})</strong> sang <code>DaNghiViec</code> và khóa tài khoản đăng nhập, đồng thời bảo toàn toàn bộ dữ liệu lịch sử bảng lương.
+                  </div>
+                }
+                onConfirm={() => onDelete(record.ma_nv)}
+                okText="Đồng ý nghỉ việc"
+                cancelText="Hủy"
+                okButtonProps={{ danger: true }}
+              >
+                <Tooltip title="Cho nghỉ việc / Vô hiệu hóa">
+                  <Button
+                    type="text"
+                    size="small"
+                    danger
+                    icon={<UserDeleteOutlined />}
+                  />
+                </Tooltip>
+              </Popconfirm>
+            )}
+          </Space>
+        );
+      },
     },
   ];
 

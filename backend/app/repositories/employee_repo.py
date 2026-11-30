@@ -12,6 +12,7 @@ def get_employees(
     search: Optional[str] = None,
     kpi_grade: Optional[str] = None,
     exclude_department_name: Optional[str] = None,
+    status: Optional[str] = None,
     page: int = 1,
     page_size: int = 10,
     site_key: str = SITE_HN
@@ -20,7 +21,6 @@ def get_employees(
     Truy vấn danh sách nhân viên từ v_HoSoNhanSu_ToanDien với phân trang và bộ lọc.
     Lưu ý: v_HoSoNhanSu_ToanDien là Coordinator View chỉ tồn tại trên site_hn.
     """
-    # Đảm bảo luôn truy vấn Coordinator site_hn vì v_HoSoNhanSu_ToanDien chỉ có tại site_hn
     query_site = SITE_HN
 
     offset = (page - 1) * page_size
@@ -47,6 +47,10 @@ def get_employees(
     if exclude_department_name:
         conditions.append("TenPhongBan <> %s")
         params.append(exclude_department_name)
+
+    if status:
+        conditions.append("TrangThai = %s")
+        params.append(status.strip())
 
     where_clause = " AND ".join(conditions)
 
@@ -80,7 +84,7 @@ def get_employees(
 def get_employee_by_id(ma_nv: str, site_key: str = SITE_HN) -> Optional[Dict[str, Any]]:
     """
     Lấy chi tiết 1 nhân viên theo mã MaNV bao gồm JSON mở rộng và danh sách dự án.
-    v_NhanVien, v_PhongBan, v_HoSoMoRong tồn tại trên site_hn Coordinator.
+    v_NhanVien, v_PhongBan, v_HoSoMoRong, v_LuongMoiNhat tồn tại trên site_hn Coordinator.
     """
     query_site = SITE_HN
     query = """
@@ -96,7 +100,7 @@ def get_employee_by_id(ma_nv: str, site_key: str = SITE_HN) -> Optional[Dict[str
         JOIN v_PhongBan pb ON nv.MaPB = pb.MaPB
         JOIN ChucVu cv ON nv.MaCV = cv.MaCV
         JOIN VaiTro vt ON nv.MaVaiTro = vt.MaVaiTro
-        LEFT JOIN v_Luong l ON nv.MaNV = l.MaNV AND l.Thang = 3 AND l.Nam = 2026
+        LEFT JOIN v_LuongMoiNhat l ON nv.MaNV = l.MaNV
         LEFT JOIN v_HoSoMoRong hs ON nv.MaNV = hs.MaNV
         WHERE nv.MaNV = %s
     """
@@ -124,13 +128,15 @@ def get_employee_by_id(ma_nv: str, site_key: str = SITE_HN) -> Optional[Dict[str
 
 def check_department_manager_exists(ma_pb: str, site_key: str, exclude_ma_nv: Optional[str] = None) -> bool:
     """
-    Kiểm tra xem phòng ban đã có Trưởng phòng (MaVaiTro = 2 hoặc MaCV = 'TP') chưa.
-    Tuân thủ Single Manager Rule (2.1).
+    Kiểm tra xem phòng ban đã có Trưởng phòng (MaVaiTro = 2 hoặc MaCV = 'TP') đang làm việc chưa.
+    Tuân thủ Single Manager Rule (2.1), loại trừ nhân sự đã nghỉ việc hoặc chuyển chi nhánh.
     """
     query = """
         SELECT COUNT(1) AS cnt 
         FROM NhanVien 
-        WHERE MaPB = %s AND (MaVaiTro = 2 OR MaCV = 'TP')
+        WHERE MaPB = %s 
+          AND (MaVaiTro = 2 OR MaCV = 'TP')
+          AND COALESCE(TrangThai, 'DangLamViec') = 'DangLamViec'
     """
     params: List[Any] = [ma_pb]
     if exclude_ma_nv:
@@ -159,13 +165,16 @@ def check_employee_exists(ma_nv: str, email: str, username: str, site_key: str =
             if cur.fetchone():
                 return f"Email {email} đã được sử dụng!"
 
-    # Kiểm tra username trên site_hn (hoặc các shards nếu cần)
+    # Kiểm tra username đang active trên các shards
     from app.core.db_router import SITE_DN, SITE_HCM
     for sk in [SITE_HN, SITE_DN, SITE_HCM]:
         try:
             with get_db_connection(sk) as conn:
                 with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                    cur.execute("SELECT 1 FROM NguoiDungDangNhap WHERE TenDangNhap = %s", (username,))
+                    cur.execute(
+                        "SELECT 1 FROM NguoiDungDangNhap WHERE TenDangNhap = %s AND COALESCE(IsActive, TRUE) = TRUE",
+                        (username,)
+                    )
                     if cur.fetchone():
                         return f"Tên đăng nhập {username} đã tồn tại!"
         except Exception:
@@ -192,8 +201,8 @@ def insert_employee(data: Dict[str, Any], site_key: str):
     """
 
     insert_user = """
-        INSERT INTO NguoiDungDangNhap (TenDangNhap, MatKhauHash, MaNV)
-        VALUES (%(username)s, %(password_hash)s, %(ma_nv)s)
+        INSERT INTO NguoiDungDangNhap (TenDangNhap, MatKhauHash, MaNV, IsActive)
+        VALUES (%(username)s, %(password_hash)s, %(ma_nv)s, TRUE)
     """
 
     insert_json = """
@@ -247,6 +256,18 @@ def update_employee(ma_nv: str, data: Dict[str, Any], site_key: str):
                     "UPDATE HoSoMoRong SET DuLieuJSON = %s, NgayCapNhat = NOW() WHERE MaNV = %s",
                     (json.dumps(data["dulieu_json"]), ma_nv)
                 )
+        conn.commit()
+
+
+def soft_offboard_employee(ma_nv: str, site_key: str):
+    """
+    Chuyển trạng thái nhân sự sang DaNghiViec và vô hiệu hóa tài khoản đăng nhập (IsActive = FALSE).
+    Thực thi trong 1 transaction SQL trên Shard sở hữu nhân viên.
+    """
+    with get_db_connection(site_key) as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE NhanVien SET TrangThai = 'DaNghiViec' WHERE MaNV = %s", (ma_nv,))
+            cur.execute("UPDATE NguoiDungDangNhap SET IsActive = FALSE WHERE MaNV = %s", (ma_nv,))
         conn.commit()
 
 

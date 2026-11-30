@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 class AppointmentCreateRequest(BaseModel):
     ma_nv: str = Field(..., description="Mã nhân viên được đề xuất")
+    loai_quyet_dinh: Optional[str] = Field("BO_NHIEM", description="Loại quyết định: BO_NHIEM | MIEN_NHIEM | DIEU_CHUYEN_PHONG | DIEU_CHUYEN_CHI_NHANH")
     chuc_vu_moi: str = Field(..., description="Chức vụ mới (CEO, GD_CN, TP, NV)")
     ma_pb_moi: str = Field(..., description="Phòng ban mới")
     ma_cn_moi: str = Field(..., description="Chi nhánh mới (HN, DN, HCM)")

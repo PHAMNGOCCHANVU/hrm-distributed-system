@@ -34,9 +34,9 @@ def get_appointments(
     current_user: CurrentUser = Depends(get_current_user)
 ):
     """
-    Tra cứu danh sách phiếu đề xuất bổ nhiệm / điều chuyển.
+    Tra cứu danh sách phiếu đề xuất bổ nhiệm / điều chuyển có phân quyền theo Scope.
     """
-    items = appointment_service.list_appointments(status_filter)
+    items = appointment_service.list_appointments(current_user, status_filter)
     return ApiResponse(
         success=True,
         data=items,

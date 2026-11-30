@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Any
 from pydantic import BaseModel
 
 
@@ -28,6 +28,10 @@ class AuditLogItem(BaseModel):
     thao_tac: str
     tac_dong_len_nv: Optional[str] = None
     chi_tiet: Optional[str] = None
+    chi_nhanh: Optional[str] = None
+    doi_tuong_loai: Optional[str] = None
+    gia_tri_cu: Optional[Any] = None
+    gia_tri_moi: Optional[Any] = None
 
 
 class AuditLogPagination(BaseModel):

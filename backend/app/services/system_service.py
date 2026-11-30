@@ -81,12 +81,14 @@ def get_system_health() -> SystemHealthData:
 
 def get_audit_trail(
     keyword: Optional[str] = None,
+    branch: Optional[str] = None,
     page: int = 1,
     page_size: int = 10
 ) -> AuditLogPagination:
-    """Tra cứu nhật ký kiểm toán hệ thống."""
+    """Tra cứu nhật ký kiểm toán hệ thống từ Coordinator View v_LichSuHoatDong."""
     raw_logs, total = health_repo.get_audit_logs(
         keyword=keyword,
+        branch=branch,
         page=page,
         page_size=page_size
     )
@@ -99,7 +101,11 @@ def get_audit_trail(
             ten_nv_thuc_hien=l.get("tennvthuchien"),
             thao_tac=l.get("thaotac", ""),
             tac_dong_len_nv=l.get("tacdonglennv"),
-            chi_tiet=l.get("chitiet")
+            chi_tiet=l.get("chitiet"),
+            chi_nhanh=l.get("chinhanh"),
+            doi_tuong_loai=l.get("doituongloai"),
+            gia_tri_cu=l.get("giatricu"),
+            gia_tri_moi=l.get("giatrimoi")
         )
         for l in raw_logs
     ]

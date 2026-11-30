@@ -14,9 +14,9 @@ import app.repositories.health_repo as health_repo
 def apply_salary_masking(item: Dict[str, Any], current_user: CurrentUser) -> Tuple[Optional[float], bool]:
     """
     Quy tắc Data Masking cột Lương theo ma trận RBAC (Section 1.3 A):
-    1. Tổng giám đốc: Xem đầy đủ lương tất cả nhân viên.
-    2. Giám đốc chi nhánh: Xem đầy đủ lương nhân viên trong chi nhánh mình; nhân viên chi nhánh khác bị MASK.
-    3. Phòng Tài vụ: Xem đầy đủ lương toàn bộ nhân viên.
+    1. Tổng giám đốc / Group Executive: Xem đầy đủ lương tất cả nhân viên.
+    2. Giám đốc chi nhánh / Branch Director: Xem đầy đủ lương nhân viên trong chi nhánh mình; nhân viên chi nhánh khác bị MASK.
+    3. Phòng Tài vụ / Finance Specialist: Xem đầy đủ lương toàn bộ nhân viên.
     4. Trưởng phòng chuyên môn: Xem đầy đủ lương cấp dưới cùng phòng ban và chi nhánh.
     5. Mọi nhân viên (kể cả Nhân sự): Xem đầy đủ lương của CHÍNH MÌNH.
     6. Trường hợp còn lại: Masking -> None, is_masked = True.
@@ -32,6 +32,8 @@ def apply_salary_masking(item: Dict[str, Any], current_user: CurrentUser) -> Tup
     emp_branch = item.get("chinhanh")
     emp_mapb = item.get("mapb")
 
+    dept_name_lower = (current_user.department_name or "").lower()
+
     # 1. Tổng giám đốc
     if current_user.role_name == "Tổng giám đốc" or current_user.role_id == 4 or "GROUP_EXECUTIVE" in current_user.system_roles:
         return raw_salary, False
@@ -43,11 +45,11 @@ def apply_salary_masking(item: Dict[str, Any], current_user: CurrentUser) -> Tup
         return None, True
 
     # 3. Phòng Tài Vụ
-    if "Phòng Tài Vụ" in current_user.department_name or "FINANCE_SPECIALIST" in current_user.system_roles:
+    if "tài vụ" in dept_name_lower or "tài chính" in dept_name_lower or "FINANCE_SPECIALIST" in current_user.system_roles:
         return raw_salary, False
 
     # 4. Trưởng phòng chuyên môn
-    if (current_user.role_name == "Trưởng phòng" or current_user.role_id == 2 or "DEPT_MANAGER" in current_user.system_roles) and "Phòng Nhân Sự" not in current_user.department_name:
+    if (current_user.role_name == "Trưởng phòng" or current_user.role_id == 2 or "DEPT_MANAGER" in current_user.system_roles) and "nhân sự" not in dept_name_lower:
         if emp_mapb == current_user.department_id and emp_branch == current_user.branch:
             return raw_salary, False
         return None, True
@@ -67,7 +69,8 @@ def list_employees(
     branch: Optional[str] = None,
     department_id: Optional[str] = None,
     search: Optional[str] = None,
-    kpi_grade: Optional[str] = None
+    kpi_grade: Optional[str] = None,
+    status_filter: Optional[str] = None
 ) -> EmployeeListPagination:
     """
     Lấy danh sách nhân sự có Row-level filtering và Data Masking theo Role.
@@ -77,24 +80,23 @@ def list_employees(
     filter_dept = department_id
     exclude_dept = None
 
+    dept_name_lower = (current_user.department_name or "").lower()
+
     # Phân quyền phạm vi dòng (Row-level filtering):
-    # - Giám đốc chi nhánh: Bị khóa cứng theo chi nhánh mình
-    if current_user.role_name in ["Giám đốc", "Giám đốc chi nhánh"] or current_user.role_id == 3:
+    if current_user.scope == "GLOBAL":
+        filter_branch = branch
+        # Nhân viên phòng Nhân sự Tập đoàn (Role 1): Loại trừ chính phòng Nhân Sự
+        if current_user.role_id == 1 and ("nhân sự" in dept_name_lower or "HR_SPECIALIST" in current_user.system_roles):
+            exclude_dept = current_user.department_name
+    elif current_user.scope == "BRANCH":
+        # Khóa cứng theo chi nhánh của người dùng
         filter_branch = current_user.branch
-
-    # - Nhân viên phòng Nhân sự (Role 1): Xem các phòng khác, loại trừ chính phòng Nhân Sự
-    elif ("Phòng Nhân Sự" in current_user.department_name or "HR_SPECIALIST" in current_user.system_roles) and current_user.role_id == 1:
-        exclude_dept = current_user.department_name
-
-    # - Trưởng phòng chuyên môn: Chỉ xem phòng mình và chi nhánh mình
-    elif (current_user.role_id == 2 or "DEPT_MANAGER" in current_user.system_roles) and not any(r in current_user.system_roles for r in ["HR_SPECIALIST", "FINANCE_SPECIALIST", "GROUP_EXECUTIVE"]):
+        # Trưởng phòng hoặc nhân viên thuần phòng ban
+        if not any(r in current_user.system_roles for r in ["HR_SPECIALIST", "FINANCE_SPECIALIST", "BRANCH_DIRECTOR", "GROUP_EXECUTIVE"]):
+            filter_dept = current_user.department_id
+    else:
+        filter_branch = current_user.branch
         filter_dept = current_user.department_id
-        filter_branch = current_user.branch
-
-    # - Nhân viên chuyên môn: Chỉ xem phòng mình và chi nhánh mình
-    elif current_user.role_id == 1 and not any(r in current_user.system_roles for r in ["HR_SPECIALIST", "FINANCE_SPECIALIST", "GROUP_EXECUTIVE"]):
-        filter_dept = current_user.department_id
-        filter_branch = current_user.branch
 
     # Luôn truy vấn Global View trên SITE_HN (Coordinator Node)
     raw_items, total = employee_repo.get_employees(
@@ -103,6 +105,7 @@ def list_employees(
         search=search,
         kpi_grade=kpi_grade,
         exclude_department_name=exclude_dept,
+        status=status_filter,
         page=page,
         page_size=page_size,
         site_key=SITE_HN
@@ -279,7 +282,8 @@ def create_employee(
             thao_tac="THEM_NHAN_VIEN",
             tac_dong_len_nv=emp_in.ma_nv,
             chi_tiet=f"Thêm nhân viên mới {emp_in.ho_ten} ({emp_in.ma_nv}) tại chi nhánh {emp_in.ma_cn}",
-            site_key=target_site
+            site_key=target_site,
+            branch=emp_in.ma_cn.upper().strip()
         )
 
         return {
@@ -417,7 +421,8 @@ def update_employee(
             thao_tac="CAP_NHAT_NHAN_VIEN",
             tac_dong_len_nv=ma_nv,
             chi_tiet=f"Cập nhật hồ sơ nhân viên {ma_nv}",
-            site_key=target_site
+            site_key=target_site,
+            branch=branch
         )
 
         return {"ma_nv": ma_nv, "message": "Cập nhật hồ sơ nhân sự thành công"}
@@ -426,6 +431,90 @@ def update_employee(
         for k in uploaded_keys:
             delete_file(k)
         raise e
+
+
+def soft_offboard_employee(ma_nv: str, current_user: CurrentUser) -> Dict[str, Any]:
+    """
+    Thực hiện nghỉ việc mềm (Soft-Offboarding):
+    - Đánh dấu NhanVien.TrangThai = 'DaNghiViec'
+    - Khóa tài khoản NguoiDungDangNhap.IsActive = FALSE
+    - Kiểm soát phân quyền và Manager Equality Rule.
+    """
+    # 1. Chặn tự xóa chính mình
+    if ma_nv == current_user.ma_nv:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "CANNOT_DELETE_SELF", "message": "Không thể tự xóa hoặc cho thôi việc chính mình!"}
+        )
+
+    # 2. Kiểm tra quyền thực hiện: Chỉ Executive, Branch Director, HR
+    is_ceo = (current_user.role_id == 4 or current_user.role_name == "Tổng giám đốc" or "GROUP_EXECUTIVE" in current_user.system_roles)
+    is_branch_dir = (current_user.role_id == 3 or current_user.role_name in ["Giám đốc", "Giám đốc chi nhánh"] or "BRANCH_DIRECTOR" in current_user.system_roles)
+    is_hr = ("HR_SPECIALIST" in current_user.system_roles or "nhân sự" in (current_user.department_name or "").lower())
+
+    if not (is_ceo or is_branch_dir or is_hr):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Bạn không có thẩm quyền cho thôi việc nhân sự!"}
+        )
+
+    # 3. Lấy thông tin nhân viên mục tiêu từ Coordinator
+    existing = employee_repo.get_employee_by_id(ma_nv, SITE_HN)
+    if not existing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": f"Không tìm thấy nhân viên {ma_nv}"}
+        )
+
+    target_branch = existing.get("chinhanh", "HN")
+    target_site = get_write_pool(target_branch)
+
+    # 4. Kiểm tra phạm vi chi nhánh
+    if current_user.scope == "BRANCH" and not is_ceo:
+        if target_branch != current_user.branch:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "FORBIDDEN", "message": "Bạn chỉ có quyền thao tác trên nhân sự thuộc chi nhánh quản lý!"}
+            )
+
+    # 5. Kiểm tra Manager Equality Rule
+    target_role = existing.get("mavaitro")
+    target_cv = existing.get("macv")
+    is_target_manager = (target_role in (2, 3, 4) or target_cv in ("TP", "GD_CN", "GD", "CEO", "TGD"))
+
+    if not is_ceo:
+        if is_target_manager and not (is_branch_dir and target_cv == "TP"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": "FORBIDDEN", "message": "Quy tắc bình đẳng: Không được phép cho thôi việc Trưởng phòng hoặc Lãnh đạo khác mà không có sự phê duyệt của Tổng giám đốc!"}
+            )
+
+    # 6. Kiểm tra xem đã nghỉ việc chưa
+    if existing.get("trangthai") == "DaNghiViec":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "ALREADY_TERMINATED", "message": f"Nhân viên {ma_nv} đã ở trạng thái nghỉ việc trước đó!"}
+        )
+
+    # 7. Thực thi Soft-Offboard
+    employee_repo.soft_offboard_employee(ma_nv, target_site)
+
+    # 8. Ghi Audit Log
+    health_repo.insert_audit_log(
+        manv_thuc_hien=current_user.ma_nv,
+        tennv_thuc_hien=current_user.full_name,
+        thao_tac="CHO_NGHI_VIEC",
+        tac_dong_len_nv=ma_nv,
+        chi_tiet=f"Cho thôi việc và khóa tài khoản nhân viên {ma_nv} tại chi nhánh {target_branch}",
+        site_key=target_site,
+        branch=target_branch
+    )
+
+    return {
+        "ma_nv": ma_nv,
+        "trang_thai": "DaNghiViec",
+        "account_disabled": True
+    }
 
 
 def get_colleagues(current_user: CurrentUser) -> List[Dict[str, Any]]:
